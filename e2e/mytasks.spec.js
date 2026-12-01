@@ -377,6 +377,33 @@ test.describe('My tasks', { tag: ['@flow'] }, () => {
     expect(await listTaskTitles(request)).toContain(title)
   })
 
+  // Focus is in "When is it due?", not the name, so it is the click that closes the picker that
+  // adds the task, with the day picked there. It once left the row unsaved, name and day showing,
+  // until it was clicked back into.
+  test('a click elsewhere with "When is it due?" open adds the task on the day picked', async ({ page, request }, testInfo) => {
+    test.skip(isPhone(testInfo), 'the picker covers the list on a phone; the unit tests cover a tap')
+    const title = `UI test picked then clicked away ${testInfo.project.name}`
+    await openView(page)
+    await page.getByRole('button', { name: 'Add task' }).first().click()
+    const input = page.getByRole('textbox', { name: 'New task name' })
+    await input.fill(title)
+    await page.getByRole('button', { name: /^Due date(: .+)?$/ }).click()
+    const due = page.getByRole('dialog', { name: `Due date for ${title}` })
+    await due.getByRole('button', { name: 'Tomorrow', exact: true }).click()
+    await page.getByRole('button', { name: 'Expand Later' }).click()
+    await expect(due).toHaveCount(0)
+    await expect(input).toHaveCount(0)
+    await expect(row(page, title)).toBeVisible()
+    const res = await request.get(`/api/tasks?text=${encodeURIComponent(title)}`, { headers: { Authorization: `Bearer ${TOKEN}` } })
+    const [task] = (await res.json()).tasks.filter((t) => t.title === title)
+    const tomorrow = await page.evaluate(() => {
+      const d = new Date()
+      d.setDate(d.getDate() + 1)
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+    })
+    expect(task?.dueAt).toBe(tomorrow)
+  })
+
   test('Esc cancels Add task without creating anything', async ({ page, request }) => {
     await openView(page)
     const before = (await listTaskTitles(request)).length
@@ -1046,7 +1073,7 @@ test.describe('My tasks date buttons on a phone', { tag: ['@flow', '@all-widths'
   // The group's own Add task row is the inline row a phone shows (the toolbar and the floating
   // button open the sheet). Its date button keeps a column of its own, so a long date never
   // squeezes the name box and the button never shrinks to its words.
-  test('on a phone the Add task row in a group keeps its date button and its name box usable', async ({ page }, testInfo) => {
+  test('on a phone the Add task row in a group keeps its date button and its name box usable', async ({ page, request }, testInfo) => {
     test.skip(!isPhone(testInfo), 'phone layout only')
     await openView(page)
     await page.locator('section', { has: page.getByRole('button', { name: 'Collapse Today' }) }).getByRole('button', { name: 'Add task' }).click()
@@ -1062,9 +1089,9 @@ test.describe('My tasks date buttons on a phone', { tag: ['@flow', '@all-widths'
       expect(date.x + date.width).toBeLessThanOrEqual(page.viewportSize().width + 1)
     }
     await measure()
-    // Pick tomorrow with a time, then leave the picker with a click outside it. The picker covers
-    // the name on a phone, so the corner of the screen stands in for a click back in the name: the
-    // picks stay on the row either way (Esc would discard them).
+    // Pick tomorrow with a time, then leave the picker with a tap outside it. The picker covers the
+    // row on a phone, so the tap is outside the row too, and it adds the task with the picks, as
+    // leaving does (Esc would discard them).
     await dateButton.click()
     const due = page.getByRole('dialog', { name: 'Due date for UI test phone inline grid' })
     await due.getByRole('button', { name: 'Tomorrow', exact: true }).click()
@@ -1072,8 +1099,15 @@ test.describe('My tasks date buttons on a phone', { tag: ['@flow', '@all-widths'
     await due.getByLabel('Time').fill('23:59')
     await page.mouse.click(2, 2)
     await expect(due).toHaveCount(0)
-    await expect(dateButton).toContainText('Tomorrow')
-    await measure()
+    await expect(input).toHaveCount(0)
+    const tomorrow = await page.evaluate(() => {
+      const d = new Date()
+      d.setDate(d.getDate() + 1)
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+    })
+    const res = await request.get('/api/tasks?text=UI%20test%20phone%20inline%20grid', { headers: { Authorization: `Bearer ${TOKEN}` } })
+    const added = (await res.json()).tasks.filter((t) => t.title === 'UI test phone inline grid')
+    expect(added.map((t) => t.dueAt)).toEqual([`${tomorrow}T23:59`])
   })
 })
 

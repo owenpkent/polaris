@@ -348,32 +348,52 @@ describe('InlineTaskInput', () => {
     expect(onCancel).not.toHaveBeenCalled()
   })
 
-  // Leaving the picker is not Esc: a click outside it keeps the picks on the row, adds nothing,
-  // and the next add uses them (CONTRIBUTING.md, "Leaving an edit").
-  test('a click outside the picker keeps the day and repeat picked, and the next add uses them', async () => {
+  // Leaving the picker is not Esc: a click outside it that lands in the row keeps the picks on the
+  // row, adds nothing, and the next add uses them (CONTRIBUTING.md, "Leaving an edit").
+  test('a click from the picker into the row keeps the day and repeat picked, and the next add uses them', async () => {
     const { input, onSubmit } = setup()
     await openPicker(input)
     fireEvent.click(screen.getByRole('button', { name: 'Tomorrow' }))
     fireEvent.change(screen.getByRole('combobox', { name: 'Repeats' }), { target: { value: 'daily' } })
-    fireEvent.mouseDown(document.body)
+    fireEvent.pointerDown(input)
+    fireEvent.mouseDown(input)
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    input.focus()
+    fireEvent.pointerUp(input)
+    fireEvent.click(input)
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)))
     expect(onSubmit).not.toHaveBeenCalled()
     expect(screen.getByRole('button', { name: /^Due date: / })).toBeTruthy()
     fireEvent.keyDown(input, { key: 'Enter' })
     await waitFor(() => expect(onSubmit).toHaveBeenCalledWith('Buy milk', { dueAt: getDueBounds().tomorrow, recurrence: 'daily' }))
   })
 
-  test('a click outside the picker that also leaves the row adds the task once with the picks', async () => {
+  // The row that once sat with its name and day, unsaved, until it was clicked back into: focus
+  // is in the picker, so the name has no blur, and the press that closes the picker adds the task.
+  test('a click outside the picker and the row adds the task once with the picks, on the release', async () => {
     const { input, onSubmit, onCancel } = setup()
     input.focus()
     await openPicker(input)
     fireEvent.click(screen.getByRole('button', { name: 'Tomorrow' }))
+    fireEvent.pointerDown(document.body)
     fireEvent.mouseDown(document.body)
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    input.focus()
-    fireEvent.pointerDown(document.body)
-    input.blur()
+    expect(onSubmit).not.toHaveBeenCalled()
     fireEvent.pointerUp(document.body)
+    fireEvent.click(document.body)
+    await waitFor(() => expect(onCancel).toHaveBeenCalledTimes(1))
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+    expect(onSubmit).toHaveBeenCalledWith('Buy milk', { dueAt: getDueBounds().tomorrow, recurrence: null })
+  })
+
+  // A touch reaches the picker's outside-press check only after the release.
+  test('a tap outside the picker and the row adds the task once with the picks', async () => {
+    const { input, onSubmit, onCancel } = setup()
+    await openPicker(input)
+    fireEvent.click(screen.getByRole('button', { name: 'Tomorrow' }))
+    fireEvent.pointerDown(document.body)
+    fireEvent.pointerUp(document.body)
+    fireEvent.mouseDown(document.body)
     await waitFor(() => expect(onCancel).toHaveBeenCalledTimes(1))
     expect(onSubmit).toHaveBeenCalledTimes(1)
     expect(onSubmit).toHaveBeenCalledWith('Buy milk', { dueAt: getDueBounds().tomorrow, recurrence: null })
