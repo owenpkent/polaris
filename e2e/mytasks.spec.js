@@ -1109,6 +1109,30 @@ test.describe('My tasks date buttons on a phone', { tag: ['@flow', '@all-widths'
     const added = (await res.json()).tasks.filter((t) => t.title === 'UI test phone inline grid')
     expect(added.map((t) => t.dueAt)).toEqual([`${tomorrow}T23:59`])
   })
+
+  // A tap on Board switches the view on its click, which takes the row away, so the tap adds the
+  // task before that click and does not wait for it (a wait once lost the task).
+  test('on a phone a tap on Board with "When is it due?" open adds the task on the day picked', async ({ page, request }, testInfo) => {
+    test.skip(!isPhone(testInfo), 'phone layout only')
+    const title = `UI test tapped Board ${testInfo.project.name}`
+    await openView(page)
+    await page.locator('section', { has: page.getByRole('button', { name: 'Collapse Today' }) }).getByRole('button', { name: 'Add task' }).click()
+    await page.getByRole('textbox', { name: 'New task name' }).fill(title)
+    await page.getByRole('button', { name: /^Due date(: .+)?$/ }).click()
+    const due = page.getByRole('dialog', { name: `Due date for ${title}` })
+    await due.getByRole('button', { name: 'Tomorrow', exact: true }).tap()
+    await page.getByRole('navigation', { name: 'Primary' }).getByRole('button', { name: 'Board' }).tap()
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Board')
+    const tomorrow = await page.evaluate(() => {
+      const d = new Date()
+      d.setDate(d.getDate() + 1)
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+    })
+    await expect.poll(async () => {
+      const res = await request.get(`/api/tasks?text=${encodeURIComponent(title)}`, { headers: { Authorization: `Bearer ${TOKEN}` } })
+      return (await res.json()).tasks.filter((t) => t.title === title).map((t) => t.dueAt)
+    }).toEqual([tomorrow])
+  })
 })
 
 test.describe('task details panel', { tag: ['@flow'] }, () => {
