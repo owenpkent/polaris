@@ -115,3 +115,8 @@ test('a refused status write fails the job, so an earlier success cannot stand',
   // A refused write fails the job whatever it decided.
   assert.equal(gate(['2026-10-15T12:00:00Z COMMENTED owner 1'], { statusFails: true }).code, 1);
 });
+
+test('the gate runs on pull_request, since GitHub blocks pull_request_target on public repositories', () => {
+  const events = readFileSync(WORKFLOW, 'utf8').split(/\r?\n/).filter((line) => /^ {2}pull_request\w*:/.test(line)).map((line) => line.trim());
+  assert.deepEqual(events, ['pull_request:', 'pull_request_review:']);
+});

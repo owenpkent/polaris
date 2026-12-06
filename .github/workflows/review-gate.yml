@@ -19,14 +19,15 @@
 # status, so merging waits until that commit is reviewed. It is a process guard, not a security
 # boundary: anyone who can post a review, or set a status, from the owner's account can satisfy it.
 #
-# pull_request_target, not pull_request, because setting a status needs a token that can write
-# statuses. That is safe here only because nothing from the pull request is checked out or run:
-# the workflow reads the event's numbers and the reviews API, and the script below is the base
-# branch's copy. Keep it that way.
+# pull_request, not pull_request_target: since 2026-12-02 GitHub blocks pull_request_target on public
+# repositories by default, and every push ended in a startup failure. The `permissions` below give
+# the token the status write, on Dependabot's pull requests too. A fork's token stays read-only, so
+# there the write fails and so does the job, which blocks merging. The script is the pull request's
+# own copy, as it always was for pull_request_review. Nothing is checked out; keep it that way.
 name: Review gate
 
 on:
-  pull_request_target:
+  pull_request:
     branches: [main]
     # `edited` covers a pull request retargeted to main.
     types: [opened, synchronize, reopened, ready_for_review, edited]
@@ -60,7 +61,7 @@ jobs:
             echo "Reviewed: $1 ($2)"
             if ! gh api -X POST "repos/$REPO/statuses/$HEAD" -f state="$1" -f context=Reviewed \
               -f description="$2" -f target_url="$RUN_URL" > /dev/null; then
-              # The write failed (a read-only token, as on a review of a pull request from a fork,
+              # The write failed (a read-only token, as on a pull request from a fork,
               # or an outage), so an earlier Reviewed=success may still stand. Fail the job: its
               # check is required too, and a failed check stays until this run is re-run, so
               # merging is blocked even then.
