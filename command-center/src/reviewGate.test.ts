@@ -44,7 +44,8 @@ const STUB = `gh() {
   fi
   if [ -n "$GH_FAIL" ]; then echo "gh: HTTP 502" >&2; return 1; fi
   if [ -z "$GH_JSON" ]; then printf "%s" "$GH_FIXTURE"; return 0; fi
-  while [ "$1" != "--jq" ]; do shift; done
+  while [ $# -gt 0 ] && [ "$1" != "--jq" ] && [ "$1" != "-q" ]; do shift; done
+  [ $# -ge 2 ] || { echo "the stand-in for gh found no --jq filter" >&2; return 1; }
   printf "%s" "$GH_JSON" | jq -r "$2" | tr -d '\r'
 }
 `;
@@ -134,6 +135,6 @@ test('a refused status write fails the job, so an earlier success cannot stand',
   assert.equal(gate(['2026-10-15T12:00:00Z COMMENTED owner 1'], { statusFails: true }).code, 1);
 });
 
-test('the workflow runs the rule as the file has it', () => {
-  assert.ok(RULE.endsWith('\n' + workflowScript()), 'review-gate.yml and review-gate.sh differ');
+test('the workflow runs the rule as the file has it, below the comment that opens the file', () => {
+  assert.equal(RULE.replace(/^(?:#.*\n)+/, ''), workflowScript());
 });
