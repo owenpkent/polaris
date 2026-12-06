@@ -135,6 +135,38 @@ test('a refused status write fails the job, so an earlier success cannot stand',
   assert.equal(gate(['2026-10-15T12:00:00Z COMMENTED owner 1'], { statusFails: true }).code, 1);
 });
 
-test('the workflow runs the rule as the file has it, below the comment that opens the file', () => {
-  assert.equal(RULE.replace(/^(?:#.*\n)+/, ''), workflowScript());
+test('the gate runs on pull_request, since GitHub blocks pull_request_target on public repositories', () => {
+  const events = readFileSync(WORKFLOW, 'utf8').split(/\r?\n/).filter((line) => /^ {2}pull_request\w*:/.test(line)).map((line) => line.trim());
+  assert.deepEqual(events, ['pull_request:', 'pull_request_review:']);
+});
+
+// The workflow's own step, with a gh that prints `rule` for the copy of the rule on main.
+function load(rule: string, fails = false) {
+  const stub = 'gh() { echo "GH $*" >&2; [ -z "$GH_FAIL" ] || return 1; printf "%s" "$GH_RULE"; }\n';
+  const result = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', stub + workflowScript()], {
+    encoding: 'utf8',
+    env: { ...process.env, REPO: 'owner/repo', HEAD: 'abc123', GH_RULE: rule, GH_FAIL: fails ? '1' : '' },
+  });
+  return { code: result.status, out: (result.stdout ?? '') + (result.stderr ?? '') };
+}
+
+test('the workflow runs the rule on main, not the pull request\'s copy', { skip: !haveBash }, () => {
+  const r = load('echo "rule ran on $HEAD"');
+  assert.equal(r.code, 0);
+  assert.match(r.out, /^GH api .* repos\/owner\/repo\/contents\/\.github\/review-gate\.sh\?ref=main$/m);
+  assert.match(r.out, /^rule ran on abc123$/m);
+  assert.doesNotMatch(readFileSync(WORKFLOW, 'utf8'), /actions\/checkout|set_status/);
+});
+
+test('a rule that fails, at any step, fails the job', { skip: !haveBash }, () => {
+  assert.equal(load('exit 1').code, 1);
+  assert.equal(load('false | true; echo passed').code, 1);
+});
+
+test('a rule that cannot be read fails the job, so an earlier success cannot stand', { skip: !haveBash }, () => {
+  for (const r of [load('echo ran', true), load('')]) {
+    assert.equal(r.code, 1);
+    assert.match(r.out, /::error::Could not read \.github\/review-gate\.sh from main/);
+    assert.doesNotMatch(r.out, /^ran$/m);
+  }
 });
