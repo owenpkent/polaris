@@ -1,8 +1,9 @@
 // The Reviewed status (.github/workflows/review-gate.yml) decides from the reviews on the head commit
-// whether a pull request may merge. These tests run the workflow's own shell step with a stand-in
+// whether a pull request may merge. These tests run its rule, .github/review-gate.sh, with a stand-in
 // for gh, under the shell options Actions uses (bash -eo pipefail): reading the reviews prints the
-// lines the real call's --jq filter would print, and setting the status prints what was sent. So
-// the ordering, the decision, and the status call are tested as written, without the network.
+// lines the real call's --jq filter would print (or runs that filter, given the API's own JSON), and
+// setting the status prints what was sent. So the filter, the ordering, the decision, and the
+// status call are tested as written, without the network.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -12,9 +13,10 @@ import { fileURLToPath } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const WORKFLOW = join(here, '..', '..', '.github', 'workflows', 'review-gate.yml');
+const RULE = readFileSync(join(here, '..', '..', '.github', 'review-gate.sh'), 'utf8');
 
 /** The `run: |` block of the workflow's one step, dedented. */
-function gateScript(): string {
+function workflowScript(): string {
   const lines = readFileSync(WORKFLOW, 'utf8').split(/\r?\n/);
   const start = lines.findIndex((line) => line.trim() === 'run: |');
   assert.ok(start >= 0, 'review-gate.yml has no run block');
@@ -27,6 +29,7 @@ function gateScript(): string {
 // WSL's bash.exe can come first on PATH on Windows, and it does not pass the environment through,
 // so only a bash that sees a variable set here runs these tests.
 const haveBash = spawnSync('bash', ['-c', 'test "$GATE_PROBE" = yes'], { env: { ...process.env, GATE_PROBE: 'yes' } }).status === 0;
+const haveJq = haveBash && spawnSync('bash', ['-c', 'jq --version']).status === 0;
 
 // `gh api -X POST .../statuses/<sha> -f state=... -f context=... -f description=...` prints one
 // STATUS line, on stderr because the script discards what the real call prints; any other
@@ -40,17 +43,20 @@ const STUB = `gh() {
     return 0
   fi
   if [ -n "$GH_FAIL" ]; then echo "gh: HTTP 502" >&2; return 1; fi
-  printf "%s" "$GH_FIXTURE"
+  if [ -z "$GH_JSON" ]; then printf "%s" "$GH_FIXTURE"; return 0; fi
+  while [ "$1" != "--jq" ]; do shift; done
+  printf "%s" "$GH_JSON" | jq -r "$2" | tr -d '\r'
 }
 `;
 
-function gate(reviews: string[], opts: { apiFails?: boolean; statusFails?: boolean } = {}) {
-  const result = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', STUB + gateScript()], {
+function gate(reviews: string[], opts: { apiFails?: boolean; statusFails?: boolean; json?: object[] } = {}) {
+  const result = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', STUB + RULE], {
     encoding: 'utf8',
     env: {
       ...process.env,
       REPO: 'owner/repo', PR: '7', HEAD: 'abc123', RUN_URL: 'https://example.invalid/run',
       GH_FIXTURE: reviews.map((line) => line + '\n').join(''),
+      GH_JSON: opts.json ? JSON.stringify(opts.json) : '',
       GH_FAIL: opts.apiFails ? '1' : '',
       GH_STATUS_FAIL: opts.statusFails ? '1' : '',
     },
@@ -95,6 +101,18 @@ test('a request for changes in the same second as the newest review sets failure
   assert.equal(gate(['2026-10-15T12:02:00Z CHANGES_REQUESTED b 4', '2026-10-15T12:02:00Z COMMENTED a 5']).state, 'failure');
 });
 
+test('only a review with a summary, submitted, on the head commit counts', { skip: !haveJq }, () => {
+  const review = { id: 1, commit_id: 'abc123', body: 'Looks right.', state: 'COMMENTED', submitted_at: '2026-10-15T12:00:00Z', user: { login: 'owner' } };
+  assert.equal(gate([], { json: [review] }).state, 'success');
+  assert.equal(gate([], { json: [{ ...review, commit_id: 'older' }] }).state, 'failure');
+  assert.equal(gate([], { json: [{ ...review, body: '' }] }).state, 'failure');
+  assert.equal(gate([], { json: [{ ...review, body: null }] }).state, 'failure');
+  assert.equal(gate([], { json: [{ ...review, state: 'DISMISSED' }] }).state, 'failure');
+  assert.equal(gate([], { json: [{ ...review, state: 'PENDING' }] }).state, 'failure');
+  // A request for changes on an older commit does not hold back a reviewed head.
+  assert.equal(gate([], { json: [review, { ...review, id: 2, commit_id: 'older', state: 'CHANGES_REQUESTED', submitted_at: '2026-10-15T12:05:00Z' }] }).state, 'success');
+});
+
 test('a failed review read sets error and fails the job, never reporting a missing review', { skip: !haveBash }, () => {
   const r = gate(['2026-10-15T12:00:00Z COMMENTED owner 1'], { apiFails: true });
   assert.equal(r.code, 1);
@@ -119,4 +137,7 @@ test('a refused status write fails the job, so an earlier success cannot stand',
 test('the gate runs on pull_request, since GitHub blocks pull_request_target on public repositories', () => {
   const events = readFileSync(WORKFLOW, 'utf8').split(/\r?\n/).filter((line) => /^ {2}pull_request\w*:/.test(line)).map((line) => line.trim());
   assert.deepEqual(events, ['pull_request:', 'pull_request_review:']);
+
+test('the workflow runs the rule as the file has it', () => {
+  assert.ok(RULE.endsWith('\n' + workflowScript()), 'review-gate.yml and review-gate.sh differ');
 });
