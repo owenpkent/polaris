@@ -520,7 +520,11 @@ test.describe('shots', { tag: ['@visual'] }, () => {
     else await page.getByRole('button', { name: /^Due date(: .+)?$/ }).click()
     const due = phone(testInfo) ? scope : page.getByRole('dialog', { name: 'Due date for Book the van service' })
     await due.getByRole('combobox', { name: 'Repeats' }).selectOption('weekly')
-    await expect(due.getByRole('grid').getByRole('button', { name: /, repeats$/ }).first()).toBeVisible()
+    // The 15th of next month, because in a month's last week every repeat after today falls in the
+    // month after, off the calendar on show.
+    await due.getByRole('button', { name: 'Next month' }).click()
+    await due.getByRole('grid').getByRole('button', { name: /\b15, \d{4}/ }).click()
+    await expect(due.getByRole('grid').getByRole('button', { name: /\b22, \d{4}, repeats$/ })).toBeVisible()
     await shot(page, testInfo, 'mytasks', 'new-due-step-repeat')
   })
 
