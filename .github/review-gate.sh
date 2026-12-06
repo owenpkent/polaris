@@ -1,5 +1,5 @@
-# The rule behind the Reviewed status: the script .github/workflows/review-gate.yml runs, in a file
-# of its own so that the workflow can run the copy on main whatever a pull request changes.
+# The rule behind the Reviewed status. .github/workflows/review-gate.yml runs the copy of this file on
+# main, whatever a pull request changes here.
 # Needs GH_TOKEN, REPO, PR, HEAD, and RUN_URL, and bash -eo pipefail, as Actions runs a step.
 set_status() {
   echo "Reviewed: $1 ($2)"
