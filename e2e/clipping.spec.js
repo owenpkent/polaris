@@ -301,6 +301,13 @@ test.describe('nothing is cut off', { tag: ['@a11y', '@all-widths'] }, () => {
     await toggleOf(titles[1]).click()
     await expect(toggleOf(titles[1])).toHaveAttribute('aria-expanded', 'true')
     await expect(title).toBeVisible()
+    // A subtask's check, and the Add subtask row under it, sit to the right of its parent's check.
+    const checkX = async (name) => (await page.getByRole('checkbox', { name: `Complete ${name}`, exact: true }).first().boundingBox()).x
+    const parentX = await checkX(parentTitle)
+    const nestedCheck = page.locator('[data-subtask-id]').getByRole('checkbox', { name: `Complete ${titles[0]}`, exact: true }).first()
+    expect((await nestedCheck.boundingBox()).x).toBeGreaterThan(parentX + 8)
+    const addToParent = page.getByRole('button', { name: `Add subtask to ${parentTitle}`, exact: true })
+    expect((await addToParent.boundingBox()).x).toBeGreaterThan(parentX + 8)
     // The handle column takes no room from a nested title: its name cell spans that column too.
     expect((await title.boundingBox()).width).toBeGreaterThanOrEqual(before)
     await expectNothingCutOff(page)

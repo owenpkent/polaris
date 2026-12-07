@@ -985,6 +985,14 @@ kbd { color: var(--t1); }
 .mytasks-reorderable .mytasks-colhead > :nth-child(3),
 .mytasks-reorderable .mytasks-row:not(.is-nested) > :nth-child(3),
 .reorder-ghost:not(.is-nested) > :nth-child(3) { border-left: none; padding-left: 0; }
+/* That would put a subtask's check straight under its parent's, so under the manual sort the name
+   cell of a subtask, and of the Add subtask row, starts --nest-indent further right. */
+.mytasks-reorderable { --nest-indent: 24px; }
+.mytasks-reorderable .mytasks-row.is-nested > .mytasks-name,
+.mytasks-reorderable .add-subtask-row > .mytasks-name { padding-left: var(--nest-indent); }
+@media (max-width: 640px) {
+  .mytasks-reorderable { --nest-indent: 12px; }
+}
 .reorder-handle { color: var(--t3); cursor: grab; touch-action: none; height: var(--row); }
 .reorder-handle:hover:not(:disabled), .reorder-handle:focus-visible { color: var(--t1); }
 body.is-reordering, body.is-reordering .reorder-handle { cursor: grabbing; user-select: none; }
@@ -1223,7 +1231,7 @@ body.is-reordering .mytasks-row { transition: margin 0.12s ease-out, background 
   }
   .mytasks-grid.mytasks-row > .mytasks-open { align-self: start; }
   /* A subtask row under the manual sort has no handle, so its name spans two columns: so does its date. */
-  .mytasks-reorderable .mytasks-row.is-nested > .due-cell { grid-column: 2 / span 2; }
+  .mytasks-reorderable .mytasks-row.is-nested > .due-cell { grid-column: 2 / span 2; padding-left: var(--nest-indent); }
 }
 /* The column header, stuck under the top bar. A phone has no column header: its columns are
    fixed (the check, the name, its date, and the panel button), and Sort lives in the toolbar. */
