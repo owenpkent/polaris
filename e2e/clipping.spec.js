@@ -344,6 +344,48 @@ test.describe('nothing is cut off', { tag: ['@a11y', '@all-widths'] }, () => {
     await expectNothingCutOff(page)
   })
 
+  // A Name column made narrow, above the phone layout: Waiting, the count, and the panel button of
+  // every subtask level wrap inside the name cell and never reach into the Due date column.
+  test('waiting subtasks three levels down in a narrow Name column', async ({ page, request }, testInfo) => {
+    test.skip(isPhone(testInfo), 'the phone has no columns to resize')
+    // A whole-page scan, photographing every focus ring, after the checks at two widths.
+    test.slow()
+    const headers = { Authorization: `Bearer ${TOKEN}` }
+    const parentTitle = await createTask(request, testInfo, 'narrow column parent')
+    const idOf = async (title) => (await (await request.get('/api/tasks', { headers })).json()).tasks.find((t) => t.title === title).id
+    const dueAt = new Date().toISOString().slice(0, 10)
+    const titles = ['Narrow one', 'Narrow two', 'Narrow three'].map((t) => `${t} ${parentTitle.slice(-2).trim()}`)
+    let parentId = await idOf(parentTitle)
+    for (const title of titles) {
+      expect((await request.post('/api/tasks', { headers, data: { title, parentId, status: 'waiting', dueAt } })).ok()).toBeTruthy()
+      parentId = await idOf(title)
+    }
+    await page.addInitScript(() => localStorage.setItem('cc-mytasks-columns-v1', JSON.stringify({ widths: { name: 170 }, hidden: {} })))
+    await openView(page)
+    for (const title of [parentTitle, titles[0], titles[1]]) {
+      const toggle = page.getByRole('button', { name: `1 open subtask of ${title}`, exact: true }).first()
+      await toggle.click()
+      await expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    }
+    const { height } = page.viewportSize()
+    // The project's own width, then the narrowest window with columns.
+    for (const width of [page.viewportSize().width, 641]) {
+      await page.setViewportSize({ width, height })
+      for (const title of titles) {
+        const row = page.locator('[data-subtask-id]').filter({ has: page.getByRole('button', { name: `Rename ${title}`, exact: true }) }).first()
+        const right = async (control) => { const box = await control.boundingBox(); return box.x + box.width }
+        // The line before the Due date column: the column starts 12px before its control.
+        const edge = async () => (await row.getByRole('button', { name: /due date/i }).boundingBox()).x - 12
+        const inCell = [row.getByText('Waiting', { exact: true }), row.getByRole('button', { name: `Open ${title}`, exact: true })]
+        if (title !== titles[2]) inCell.push(row.getByRole('button', { name: `1 open subtask of ${title}`, exact: true }))
+        for (const control of inCell) {
+          await expect.poll(async () => (await right(control)) - (await edge()), { message: `${title} at ${width}px` }).toBeLessThanOrEqual(1)
+        }
+      }
+    }
+    await expectNothingCutOff(page)
+  })
+
   // The Filter popover at its tallest, every long group open, and the toolbar with all three
   // settings applied, where each button carries its value and an X and the row has to wrap.
   test('the filter menu with every group open, and the toolbar with settings applied', async ({ page }) => {

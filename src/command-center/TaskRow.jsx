@@ -476,7 +476,7 @@ export default function TaskRow({
       <span className="mytasks-name" style={{ paddingRight: phone ? 0 : 12, gridColumn: handleColumn && depth > 0 ? '2 / span 2' : undefined }}>
         {depth > 0 && (
           <>
-            {depth > 1 && <span aria-hidden="true" style={{ flex: '0 0 auto', width: (depth - 1) * 24 }} />}
+            {depth > 1 && <span aria-hidden="true" style={{ flex: '0 1 auto', width: (depth - 1) * 24 }} />}
             {check}
           </>
         )}
