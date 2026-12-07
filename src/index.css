@@ -985,6 +985,14 @@ kbd { color: var(--t1); }
 .mytasks-reorderable .mytasks-colhead > :nth-child(3),
 .mytasks-reorderable .mytasks-row:not(.is-nested) > :nth-child(3),
 .reorder-ghost:not(.is-nested) > :nth-child(3) { border-left: none; padding-left: 0; }
+/* That would put a subtask's check straight under its parent's, so under the manual sort the name
+   cell of a subtask, and of the Add subtask row, starts --nest-indent further right. */
+.mytasks-reorderable { --nest-indent: 24px; }
+.mytasks-reorderable .mytasks-row.is-nested > .mytasks-name,
+.mytasks-reorderable .add-subtask-row > .mytasks-name { padding-left: var(--nest-indent); }
+@media (max-width: 640px) {
+  .mytasks-reorderable { --nest-indent: 12px; }
+}
 .reorder-handle { color: var(--t3); cursor: grab; touch-action: none; height: var(--row); }
 .reorder-handle:hover:not(:disabled), .reorder-handle:focus-visible { color: var(--t1); }
 body.is-reordering, body.is-reordering .reorder-handle { cursor: grabbing; user-select: none; }
@@ -1155,13 +1163,21 @@ body.is-reordering .mytasks-row { transition: margin 0.12s ease-out, background 
 /* What follows the name: Waiting and the subtask count, which never shrink. */
 .mytasks-name-meta { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
 /* A name column too narrow for the name, Waiting, the count, and the panel button side by side
-   (a narrow window, or an open panel): what follows the name wraps under it. */
+   (a narrow window, or a column made narrow): what follows the name wraps under it, and Waiting
+   under the count when the two do not fit on a line. The room is the body's, after a subtask's
+   check and indent, so a deeper row wraps sooner. In a body too narrow for Waiting (the
+   third level, in the narrowest column) the pill gives up some of its padding, never the indent,
+   which the Add subtask row shares. */
 @media (min-width: 641px) {
   /* Above 640px the name takes all the room its cell has, so a click anywhere between the check
      and Waiting, the count, or the panel button edits it, not only a click on its words. */
   .mytasks-title { flex: 1 1 auto; }
   @container (max-width: 260px) {
-    .mytasks-name-body { flex-wrap: wrap; }
+    .mytasks-name-grid { display: flex; flex: 1 1 auto; flex-wrap: wrap; align-items: center; column-gap: 6px; min-width: 0; }
+    .mytasks-name-grid > .mytasks-name-meta { flex: 0 1 auto; flex-wrap: wrap; min-width: 0; }
+  }
+  @container (max-width: 60px) {
+    .mytasks-name-meta > .waiting-chip { padding-inline: 4px; }
   }
 }
 /* On a phone the name cell holds the name, which wraps to as many lines as it needs and is never
@@ -1223,7 +1239,7 @@ body.is-reordering .mytasks-row { transition: margin 0.12s ease-out, background 
   }
   .mytasks-grid.mytasks-row > .mytasks-open { align-self: start; }
   /* A subtask row under the manual sort has no handle, so its name spans two columns: so does its date. */
-  .mytasks-reorderable .mytasks-row.is-nested > .due-cell { grid-column: 2 / span 2; }
+  .mytasks-reorderable .mytasks-row.is-nested > .due-cell { grid-column: 2 / span 2; padding-left: var(--nest-indent); }
 }
 /* The column header, stuck under the top bar. A phone has no column header: its columns are
    fixed (the check, the name, its date, and the panel button), and Sort lives in the toolbar. */

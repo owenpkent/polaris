@@ -223,7 +223,7 @@ export default function AddSubtaskRow({ parent, depth, gridTemplateColumns, hand
           </button>
         )}
       </span>
-      {error && <span className="inline-add-error" style={{ gridColumn: '2 / -1', paddingLeft: indent + 44 + 6 }}>{error}</span>}
+      {error && <span className="inline-add-error" style={{ gridColumn: '2 / -1', paddingLeft: `calc(var(--nest-indent, 0px) + ${indent + 44 + 6}px)` }}>{error}</span>}
     </div>
   )
 }

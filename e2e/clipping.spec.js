@@ -301,6 +301,13 @@ test.describe('nothing is cut off', { tag: ['@a11y', '@all-widths'] }, () => {
     await toggleOf(titles[1]).click()
     await expect(toggleOf(titles[1])).toHaveAttribute('aria-expanded', 'true')
     await expect(title).toBeVisible()
+    // A subtask's check, and the Add subtask row under it, sit to the right of its parent's check.
+    const checkX = async (name) => (await page.getByRole('checkbox', { name: `Complete ${name}`, exact: true }).first().boundingBox()).x
+    const parentX = await checkX(parentTitle)
+    const nestedCheck = page.locator('[data-subtask-id]').getByRole('checkbox', { name: `Complete ${titles[0]}`, exact: true }).first()
+    expect((await nestedCheck.boundingBox()).x).toBeGreaterThan(parentX + 8)
+    const addToParent = page.getByRole('button', { name: `Add subtask to ${parentTitle}`, exact: true })
+    expect((await addToParent.boundingBox()).x).toBeGreaterThan(parentX + 8)
     // The handle column takes no room from a nested title: its name cell spans that column too.
     expect((await title.boundingBox()).width).toBeGreaterThanOrEqual(before)
     await expectNothingCutOff(page)
@@ -334,6 +341,77 @@ test.describe('nothing is cut off', { tag: ['@a11y', '@all-widths'] }, () => {
     await expect(count).toHaveAttribute('aria-expanded', 'true')
     await expect(page.getByRole('dialog', { name: /^Due date for / })).toHaveCount(0)
     expect((await nested.getByText(waitingTitle).boundingBox()).width).toBeGreaterThan(0)
+    await expectNothingCutOff(page)
+  })
+
+  // The narrowest Name column, above the phone layout, with the reorder handles and without: what
+  // follows the name wraps inside the cell at every subtask level and never reaches into the Due
+  // date column, and each Add subtask row starts where the subtasks above it do.
+  test('waiting subtasks three levels down in the narrowest Name column', async ({ page, request }, testInfo) => {
+    test.skip(isPhone(testInfo), 'the phone has no columns to resize')
+    // A whole-page scan, photographing every focus ring, after the checks at two widths.
+    test.slow()
+    const headers = { Authorization: `Bearer ${TOKEN}` }
+    const parentTitle = await createTask(request, testInfo, 'narrow column parent')
+    const taskNamed = async (title) => (await (await request.get('/api/tasks', { headers })).json()).tasks.find((t) => t.title === title)
+    const root = await taskNamed(parentTitle)
+    const titles = ['Narrow one', 'Narrow two', 'Narrow three'].map((t) => `${t} ${parentTitle.slice(-2).trim()}`)
+    let parentId = root.id
+    for (const title of titles) {
+      expect((await request.post('/api/tasks', { headers, data: { title, parentId, status: 'waiting', dueAt: root.dueAt } })).ok()).toBeTruthy()
+      parentId = (await taskNamed(title)).id
+    }
+    await page.addInitScript(() => localStorage.setItem('cc-mytasks-columns-v1', JSON.stringify({ widths: { name: 160 }, hidden: {} })))
+    await openView(page)
+    // A subtask's row under its parent, one or none: each also has a row of its own in its day's
+    // group, which is never opened here.
+    const nested = (title) => page.locator('[data-subtask-id]').filter({ has: page.getByRole('button', { name: `Rename ${title}`, exact: true }) })
+    const toggleIn = (scope, title) => scope.getByRole('button', { name: `1 open subtask of ${title}`, exact: true })
+    const openAll = async () => {
+      for (const toggle of [toggleIn(page, parentTitle), toggleIn(nested(titles[0]), titles[0]), toggleIn(nested(titles[1]), titles[1])]) {
+        if ((await toggle.getAttribute('aria-expanded')) !== 'true') await toggle.click()
+        await expect(toggle).toHaveAttribute('aria-expanded', 'true')
+      }
+      await expect(nested(titles[2])).toHaveCount(1)
+    }
+    const left = async (control) => (await control.boundingBox()).x
+    const right = async (control) => { const box = await control.boundingBox(); return box.x + box.width }
+    const { width: fullWidth, height } = page.viewportSize()
+    const checkRows = async (sort) => {
+      // The project's own width, then the narrowest window with columns.
+      for (const width of [fullWidth, 641]) {
+        await page.setViewportSize({ width, height })
+        for (const [i, title] of titles.entries()) {
+          const row = nested(title)
+          const where = `${title}, sorted by ${sort}, at ${width}px`
+          // The line before the Due date column: the column starts 12px before its control.
+          const edge = async () => (await left(row.getByRole('button', { name: /due date/i }))) - 12
+          const inCell = [row.getByText('Waiting', { exact: true }), row.getByRole('button', { name: `Open ${title}`, exact: true })]
+          if (title !== titles[2]) inCell.push(toggleIn(row, title))
+          for (const control of inCell) {
+            await expect.poll(async () => (await right(control)) - (await edge()), { message: where }).toBeLessThanOrEqual(1)
+          }
+          const check = row.getByRole('checkbox', { name: `Complete ${title}`, exact: true })
+          const add = page.getByRole('button', { name: `Add subtask to ${[parentTitle, ...titles][i]}`, exact: true })
+          await expect.poll(async () => Math.abs((await left(add)) - (await left(check))), { message: `the Add subtask row under ${where}` }).toBeLessThanOrEqual(1)
+          const outer = i === 0 ? page.getByRole('checkbox', { name: `Complete ${parentTitle}`, exact: true }) : nested(titles[i - 1]).getByRole('checkbox')
+          expect(await left(check), `the indent of ${where}`).toBeGreaterThan((await left(outer)) + 8)
+        }
+      }
+    }
+    await openAll()
+    await checkRows('hand')
+    // Sorted by name with no groups there is no handle, so a subtask's name cell has that much less room.
+    await page.setViewportSize({ width: fullWidth, height })
+    await page.getByRole('button', { name: 'Sort', exact: true }).click()
+    await page.getByRole('dialog', { name: 'Sort tasks' }).getByRole('combobox', { name: 'Sort by' }).selectOption('name')
+    await page.keyboard.press('Escape')
+    await page.getByRole('button', { name: 'Group', exact: true }).click()
+    await page.getByRole('dialog', { name: 'Group tasks' }).getByRole('combobox', { name: 'Group by' }).selectOption('none')
+    await page.keyboard.press('Escape')
+    await expect(page.getByRole('button', { name: /^Reorder / })).toHaveCount(0)
+    await openAll()
+    await checkRows('name')
     await expectNothingCutOff(page)
   })
 
