@@ -1,4 +1,4 @@
-// Puts back what one entry in a task's history changed (CC-S4 in docs/research/standard-notes-dossier.md).
+// Puts back what one entry in a task's history changed.
 //
 // For a task.updated entry that is the value each field had before the edit. For a
 // task.sync_conflict entry it is the edit that lost the merge, so an offline change that was

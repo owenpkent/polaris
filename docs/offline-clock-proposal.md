@@ -1,6 +1,8 @@
 # Offline edits and clocks: a proposal
 
-Written on 2026-11-17, after the reading list in docs/related-projects.md (pull request #192) named a hybrid logical clock (as Actual Budget uses) as a way to make "the newer edit wins" safe when a device's clock is wrong. This document checks that idea against the code and proposes something smaller. Nothing here is built.
+Status: built. Parts 1 to 3 are in #195 and part 4, the line on Settings, in #199. The rest of this document is the proposal as written, so "today" in it means before that.
+
+Written on 2026-11-17, after the reading list in docs/related-projects.md (pull request #192) named a hybrid logical clock (as Actual Budget uses) as a way to make "the newer edit wins" safe when a device's clock is wrong. This document checks that idea against the code and proposes something smaller.
 
 **The short answer: a hybrid logical clock would not fix the problem. Teaching each device the server's time would, and it is a smaller change.**
 
