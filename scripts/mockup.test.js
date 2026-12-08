@@ -44,6 +44,7 @@ describe('starting the demo', () => {
     const child = new EventEmitter()
     child.stdout = new EventEmitter()
     child.exitCode = null
+    child.signalCode = null
     child.kill = vi.fn()
     queueMicrotask(() => {
       if (says) child.stdout.emit('data', Buffer.from(says))
@@ -87,6 +88,23 @@ describe('starting the demo', () => {
     expect(open).not.toHaveBeenCalled()
     expect(copy).not.toHaveBeenCalled()
     expect(children[0].kill).toHaveBeenCalled()
+  })
+
+  test('a server that is killed while the dashboard starts: nothing is opened, and the dashboard is stopped', async () => {
+    const started = run('HTTP server listening at http://127.0.0.1', 'VITE starting')
+    await vi.waitFor(() => expect(children).toHaveLength(2))
+    // A signal leaves no exit code.
+    children[0].signalCode = 'SIGKILL'
+    children[0].emit('exit', null, 'SIGKILL')
+    await expect(started).rejects.toThrow(String(DEMO_PORT))
+    expect(open).not.toHaveBeenCalled()
+    expect(children[0].kill).not.toHaveBeenCalled()
+    expect(children[1].kill).toHaveBeenCalled()
+  })
+
+  test('once it is open, nothing goes on collecting what the servers print', async () => {
+    await run('HTTP server listening at http://127.0.0.1', 'VITE ready in 200 ms')
+    expect(children.map((child) => child.stdout.listenerCount('data'))).toEqual([0, 0])
   })
 
   test('a server port in use: the dashboard is not started', async () => {

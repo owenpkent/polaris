@@ -66,25 +66,37 @@ function openBrowser(url) {
   spawn(command, commandArgs, { stdio: 'ignore', detached: true }).on('error', () => {}).unref()
 }
 
-// Starts one of the demo's two servers, its output shown here and readable by whenReady.
+// Starts one of the demo's two servers, its output shown here.
 function start(args, options) {
   const child = spawn(process.execPath, args, { ...options, stdio: ['inherit', 'pipe', 'inherit'] })
   child.stdout.on('data', (chunk) => process.stdout.write(chunk))
   return child
 }
 
-/** Waits until `child` prints `said`, which it does once it is listening. Throws if it ends first. */
-export function whenReady(child, said, what) {
-  return new Promise((resolve, reject) => {
-    let printed = ''
-    child.stdout.on('data', (chunk) => {
-      printed += chunk
-      if (printed.includes(said)) resolve()
-    })
-    const failed = () => reject(new Error(`${what} did not start, so the demo was not opened. Is its port already in use?`))
-    child.on('error', failed)
-    child.on('exit', failed)
+/** Resolves once `child` prints `text`, and stops reading what it prints. */
+function printed(child, text) {
+  return new Promise((resolve) => {
+    let seen = ''
+    const read = (chunk) => {
+      seen += chunk
+      if (!seen.includes(text)) return
+      child.stdout.off('data', read)
+      resolve()
+    }
+    child.stdout.on('data', read)
   })
+}
+
+/** Rejects when `child` fails to start or ends, with a code or by a signal. */
+function ended(child, what) {
+  const end = new Promise((_, reject) => {
+    const gone = () => reject(new Error(`${what} did not stay running, so the demo was not opened. Is its port already in use?`))
+    child.on('error', gone)
+    child.on('exit', gone)
+  })
+  // It can end long after anything waits for this, and main has its own answer to that.
+  end.catch(() => {})
+  return end
 }
 
 /**
@@ -95,17 +107,17 @@ export function whenReady(child, said, what) {
 export async function launch({ port, env, startChild = start, readToken = () => readFileSync(join(DATA_DIR, 'api-token'), 'utf8').trim(), open = openBrowser, copy = copyToClipboard, onExit = (fn) => process.on('exit', fn) }) {
   const children = []
   const stop = () => {
-    for (const child of children) if (child.exitCode === null) child.kill()
+    for (const child of children) if (child.exitCode === null && child.signalCode === null) child.kill()
   }
   onExit(stop)
   try {
     const server = startChild(['src/cli.ts', 'serve', '--port', String(port)], { cwd: CC, env })
     children.push(server)
-    await whenReady(server, 'listening at', `The demo's server (port ${port})`)
+    const serverEnded = ended(server, `The demo's server (port ${port})`)
+    await Promise.race([printed(server, 'listening at'), serverEnded])
     const vite = startChild(['node_modules/vite/bin/vite.js', '--host', '127.0.0.1', '--port', String(DASHBOARD_PORT), '--strictPort'], { cwd: ROOT })
     children.push(vite)
-    await whenReady(vite, 'ready in', `The demo's dashboard (port ${DASHBOARD_PORT})`)
-    if (server.exitCode !== null) throw new Error(`The demo's server (port ${port}) stopped, so the demo was not opened.`)
+    await Promise.race([printed(vite, 'ready in'), ended(vite, `The demo's dashboard (port ${DASHBOARD_PORT})`), serverEnded])
     const serverUrl = `http://127.0.0.1:${port}`
     const token = readToken()
     console.log()
