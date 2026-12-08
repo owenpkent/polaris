@@ -567,6 +567,28 @@ describe('TaskTree Add subtask row', () => {
     expect(addButton()).toBeTruthy()
   })
 
+  test('a press beside the box keeps it in use, so going elsewhere next still adds the name, once', async () => {
+    const { onAddSubtask, parent } = renderTree()
+    expand()
+    fireEvent.click(addButton())
+    const box = () => screen.getByRole('textbox', { name: 'New subtask of Plan the trip' })
+    fireEvent.change(box(), { target: { value: 'Pack the bags' } })
+    const row = box().closest('.add-subtask-row')
+    // A browser moves focus on mousedown unless it is prevented.
+    fireEvent.pointerDown(row)
+    expect(fireEvent.mouseDown(row)).toBe(false)
+    fireEvent.pointerUp(row)
+    fireEvent.click(row)
+    expect(document.activeElement).toBe(box())
+    expect(fireEvent.mouseDown(box())).toBe(true)
+
+    fireEvent.pointerDown(document.body)
+    act(() => box().blur())
+    fireEvent.pointerUp(document.body)
+    await waitFor(() => expect(onAddSubtask).toHaveBeenCalledWith(parent, 'Pack the bags'))
+    expect(onAddSubtask).toHaveBeenCalledTimes(1)
+  })
+
   test('a failed create shows why and keeps the typed title', async () => {
     renderTree({ onAddSubtask: vi.fn().mockRejectedValue(new Error('Server said no')) })
     expand()

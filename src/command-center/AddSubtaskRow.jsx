@@ -165,6 +165,12 @@ export default function AddSubtaskRow({ parent, depth, gridTemplateColumns, hand
     afterRelease(() => setTimeout(closeIfLeftEmpty, 0))
   }
 
+  function keepFocus(e) {
+    if (e.target === inputRef.current) return
+    e.preventDefault()
+    inputRef.current?.focus()
+  }
+
   // An IME composition in progress: the Enter that confirms a candidate does not add.
   const composing = useRef(false)
 
@@ -192,11 +198,15 @@ export default function AddSubtaskRow({ parent, depth, gridTemplateColumns, hand
     <div
       ref={rowRef}
       className="mytasks-grid add-subtask-row"
+      // A press beside the box, under the other columns, is still in the row: the box keeps focus.
+      // Taking it away would leave a name that no later click saves.
+      onMouseDown={editing ? keepFocus : undefined}
       style={{ gridTemplateColumns, alignItems: 'center', minHeight: 'var(--row)', borderBottom: '1px solid var(--bd)' }}
     >
       <span aria-hidden="true" />
-      {/* The box is as wide as the Name column, where the names above it are; the button at rest is
-          the whole row. */}
+      {/* The box is as wide as the Name column, where the names above it are. A phone has no columns,
+          and a name's room there is what its date leaves, so the box has the row, for more to show
+          while typing. The button at rest is the whole row at any width. */}
       <span className="mytasks-name" style={{ gridColumn: !editing ? '2 / -1' : handleColumn ? '2 / span 2' : '2', paddingRight: 12 }}>
         {indent > 0 && <span aria-hidden="true" style={{ flex: '0 0 auto', width: indent }} />}
         {editing ? (

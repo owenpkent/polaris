@@ -107,10 +107,20 @@ test.describe('text stays in line when an edit opens', { tag: ['@flow'] }, () =>
       return parseFloat(cs.borderLeftWidth) + parseFloat(cs.paddingLeft) + parseFloat(cs.outlineOffset)
     })
     expect(gap, 'the space between the focus ring and the words').toBeGreaterThanOrEqual(2)
-    // The box stays in the Name column, where the subtask above keeps its panel button at the end.
+    // With columns, the box stays in the Name column, where the subtask above ends with its panel
+    // button. A phone has none, and the box has the row.
     const open = await page.getByRole('button', { name: `Open ${sub}`, exact: true }).boundingBox()
     const edge = await box.boundingBox()
-    expect(edge.x + edge.width, 'the right edge of the box').toBeLessThanOrEqual(open.x + open.width + 8)
+    const right = edge.x + edge.width
+    if (isPhone(testInfo)) expect(right, 'the right edge of the box').toBeLessThanOrEqual(page.viewportSize().width)
+    else expect(Math.abs(right - (open.x + open.width)), 'the box ends where the Name column does').toBeLessThanOrEqual(24)
+    // A press beside it, under the other columns, leaves it in use.
+    const rowRight = await page.getByRole('button', { name: `Change due date for ${parent}` }).boundingBox()
+    if (!isPhone(testInfo)) {
+      await page.mouse.click(rowRight.x + rowRight.width / 2, edge.y + edge.height / 2)
+      await expect(box).toBeFocused()
+      await expect(box).toHaveValue('b')
+    }
   })
 
   test('a new Board card is typed in line with the card titles in its lane', async ({ page, request }, testInfo) => {
