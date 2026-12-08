@@ -72,12 +72,13 @@ owner's own Tailscale sign-in, as `tailscale serve` reports it (`tailscale.ts`,
 docs/tailscale-identity.md). The proxy runs on this machine, connects from loopback, adds
 `Tailscale-User-Login` to every request it forwards from a user-owned device, deletes any such
 header the client sent, and sets none for a tagged device or a Funnel request. So a request is the
-owner when a login is configured, the TCP peer is loopback, and the one `Tailscale-User-Login`
-header equals that login (case-insensitively). `GET /api/health` then reports `auth: { via:
-"tailscale", login }` instead of `{ via: "token" }`, which is how the dashboard knows it needs no
-token. The header is only ever an alternative to the api token: every token keeps working, and
+owner when a login is configured, the TCP peer is loopback, the request is addressed to a name
+under ts.net (its `Host`, which keeps out a website that re-points its own name at 127.0.0.1), and
+the one `Tailscale-User-Login` header equals that login (case-insensitively). `GET /api/health`
+then reports `auth: { via: "tailscale", login }` instead of `{ via: "token" }`, which is how the
+dashboard knows it needs no token. The header is only ever an alternative to the api token: every token keeps working, and
 `/mcp` and `/mcp/readonly` never look at the header, so agents keep their tokens. Off by default.
-What it trusts: any process that can reach the loopback port can send the header itself, which is
+What it trusts: any process that can reach the loopback port can send both headers itself, which is
 the same trust the token files next to the database extend on a single-user machine; and every
 process on one of the owner's tailnet devices is the owner on `/api`, which is where a rule is
 enabled. Leave it unset if either matters.
@@ -131,7 +132,7 @@ All request/response bodies are JSON, camelCase, matching the shapes in `src/cor
 | GET | `/api/projects` | `?includeArchived=1` also lists archived projects. `{ projects: (Project & counts)[] }` |
 | POST | `/api/projects` | Body: `{ name, type?, status?, description?, github?, category?, archived? }`. The slug comes from the name and must be new. `github` is `owner/repo` or a github.com URL and is stored as `https://github.com/owner/repo`; a project needs no repo. 201 with `{ project }`. |
 | PATCH | `/api/projects/:ref` | Any of the POST fields. `null` clears an optional field. The slug never changes. There is no DELETE: archive instead, so tasks keep their project. `path`, `todoFile`, and `meta` belong to the importers and are refused. |
-| GET | `/api/projects/:ref` | `:ref` is id, slug, or name. `{ project, sections, tasks }` (non-dropped, position order) |
+| GET | `/api/projects/:ref` | `:ref` is id, slug, or name. `{ project, sections, tasks }` (non-dropped, position order, at most 1000 tasks) |
 | GET | `/api/tasks` | Query: `text, status, project, section, priority, dueBefore, dueAfter, completedAfter, completedBefore, sourceType, blocked, assignee, unassigned, orderBy, limit, offset`. `section` is a section id, `completedAfter` and `completedBefore` bound when a task was finished, `assignee` is an exact match, and `unassigned=true` keeps only tasks with none. `{ tasks, total }` |
 | GET | `/api/tasks/:id` | `{ task, subtasks, blockers, blocking, comments, links, goals, history }`. `goals` are the goals linked to the task itself (`{ id, title, status }`). Each `history` entry also carries `restore`, the edit that Put back would make, or null when nothing in it can be put back. |
 | POST | `/api/tasks` | Body: `NewTask` fields plus `project` (ref), `section` (name, created if missing), `blockedBy: string[]`. The dashboard also sends `id`, `opId`, and `deviceId`: the identity the same create would carry through `/api/outbox`, so a create whose answer was lost is not made again by the replay. `201 { task }` |
@@ -147,7 +148,7 @@ All request/response bodies are JSON, camelCase, matching the shapes in `src/cor
 | POST | `/api/outbox` | Offline edits from a dashboard. Body: `{ deviceId, ops: [{ opId, kind, taskId, at, base, body }] }`, where `kind` is one of `create_task`, `update_task`, `complete_task`, `reopen_task`, `move_task`, `add_comment`. `{ results: [{ opId, taskId, title, status, conflicts, error }], headId }`, with `status` one of `applied`, `conflict`, `duplicate`, `rejected`. Safe to retry: an `opId` is applied once. See core/outbox.ts for the merge |
 | POST | `/api/tasks/:id/dependencies` | Body: `{ blockerId }`. `201 {}` |
 | DELETE | `/api/tasks/:id/dependencies/:blockerId` | `204` |
-| GET | `/api/inbox` | `{ tasks }`, status `inbox`, newest first |
+| GET | `/api/inbox` | `{ tasks }`, status `inbox`, newest first, at most 1000 |
 | POST | `/api/inbox/:id/accept` | Body: `{ project?, section?, dueAt?, priority?, title? }`. `{ task }` |
 | POST | `/api/inbox/:id/reject` | Body: `{ reason? }`. `{ task }` |
 | GET | `/api/views` | `{ views: { name, description, builtin }[] }` |

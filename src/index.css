@@ -184,7 +184,7 @@
    than in the dark theme (see the note there); what separates a card from the
    page here is the 1px ink ring in --shadow-*, not luminance. Every text and accent color is
    re-picked rather than lightened, since a pale accent that reads well on
-   #16181d has no contrast left on white. */
+   #1e2128 has no contrast left on white. */
 :root[data-theme='light'] {
   color-scheme: light;
 
