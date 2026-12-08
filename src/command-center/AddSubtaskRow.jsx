@@ -236,8 +236,8 @@ export default function AddSubtaskRow({ parent, depth, gridTemplateColumns, hand
         )}
       </span>
       {/* Its words can be selected, to copy them. Focus goes to it on that press, so it is still in
-          the row, and a click elsewhere after that adds the name as leaving the box does. */}
-      {error && <span tabIndex={-1} onBlur={handleBlur} className="inline-add-error" style={{ gridColumn: '2 / -1', paddingLeft: indent + 44 + 6 }}>{error}</span>}
+          the row, and a click elsewhere, Enter, or Esc does from there what it does from the box. */}
+      {error && <span tabIndex={-1} onBlur={handleBlur} onKeyDown={handleKeyDown} className="inline-add-error" style={{ gridColumn: '2 / -1', paddingLeft: indent + 44 + 6 }}>{error}</span>}
     </div>
   )
 }

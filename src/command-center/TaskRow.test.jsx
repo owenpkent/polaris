@@ -625,6 +625,29 @@ describe('TaskTree Add subtask row', () => {
     expect(onAddSubtask).toHaveBeenLastCalledWith(parent, 'Pack the bags')
   })
 
+  test('Esc with why a create failed selected discards the name, and no later click adds it', async () => {
+    const onAddSubtask = vi.fn().mockRejectedValue(new Error('Server said no'))
+    renderTree({ onAddSubtask })
+    expand()
+    fireEvent.click(addButton())
+    const box = screen.getByRole('textbox', { name: 'New subtask of Plan the trip' })
+    fireEvent.change(box, { target: { value: 'Pack the bags' } })
+    fireEvent.keyDown(box, { key: 'Enter' })
+    const why = await screen.findByText('Server said no')
+    act(() => why.focus())
+    fireEvent.keyDown(why, { key: 'Escape' })
+    expect(screen.queryByRole('textbox', { name: 'New subtask of Plan the trip' })).toBeNull()
+    expect(screen.queryByText('Server said no')).toBeNull()
+    expect(document.activeElement).toBe(addButton())
+
+    fireEvent.pointerDown(document.body)
+    act(() => addButton().blur())
+    fireEvent.pointerUp(document.body)
+    fireEvent.click(document.body)
+    await act(async () => {})
+    expect(onAddSubtask).toHaveBeenCalledTimes(1)
+  })
+
   test('leaving it empty closes it', () => {
     renderTree()
     expand()
