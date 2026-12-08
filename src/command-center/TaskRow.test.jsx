@@ -625,6 +625,43 @@ describe('TaskTree Add subtask row', () => {
     expect(onAddSubtask).toHaveBeenLastCalledWith(parent, 'Pack the bags')
   })
 
+  test('Enter with why a create failed selected tries again from the box, which keeps focus', async () => {
+    const saves = []
+    const onAddSubtask = vi.fn(() => new Promise((resolve, reject) => { saves.push({ resolve, reject }) }))
+    renderTree({ onAddSubtask })
+    expand()
+    fireEvent.click(addButton())
+    const box = screen.getByRole('textbox', { name: 'New subtask of Plan the trip' })
+    const failAndSelect = async () => {
+      await act(async () => { saves.at(-1).reject(new Error('Server said no')) })
+      const why = screen.getByText('Server said no')
+      act(() => why.focus())
+      return why
+    }
+    fireEvent.change(box, { target: { value: 'Pack the bags' } })
+    fireEvent.keyDown(box, { key: 'Enter' })
+    fireEvent.keyDown(await failAndSelect(), { key: 'Enter' })
+    expect(onAddSubtask).toHaveBeenCalledTimes(2)
+    expect(document.activeElement).toBe(box)
+    fireEvent.keyDown(await failAndSelect(), { key: 'Enter' })
+    expect(document.activeElement).toBe(box)
+
+    // Added: the box is empty and ready for the next one.
+    await act(async () => { saves.at(-1).resolve() })
+    expect(document.activeElement).toBe(box)
+    expect(box.value).toBe('')
+
+    // Failed again: Esc still discards the name.
+    fireEvent.change(box, { target: { value: 'Book the hotel' } })
+    fireEvent.keyDown(box, { key: 'Enter' })
+    fireEvent.keyDown(await failAndSelect(), { key: 'Enter' })
+    await act(async () => { saves.at(-1).reject(new Error('Server said no')) })
+    expect(document.activeElement).toBe(box)
+    fireEvent.keyDown(document.activeElement, { key: 'Escape' })
+    expect(screen.queryByRole('textbox', { name: 'New subtask of Plan the trip' })).toBeNull()
+    expect(document.activeElement).toBe(addButton())
+  })
+
   test('Esc with why a create failed selected discards the name, and no later click adds it', async () => {
     const onAddSubtask = vi.fn().mockRejectedValue(new Error('Server said no'))
     renderTree({ onAddSubtask })

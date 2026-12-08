@@ -178,6 +178,8 @@ export default function AddSubtaskRow({ parent, depth, gridTemplateColumns, hand
     if (composing.current || e.nativeEvent.isComposing || e.keyCode === 229) return
     if (e.key === 'Enter') {
       e.preventDefault()
+      // From the error's words, which the retry takes away: focus would go with them.
+      inputRef.current?.focus()
       commit()
     } else if (e.key === 'Escape') {
       e.preventDefault()
