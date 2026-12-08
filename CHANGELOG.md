@@ -21,7 +21,9 @@ No migration.
 - Clicking or tapping away from a new task while "When is it due?" is open adds the task with the
   day you picked. Before, it sat unsaved until you went back to it.
 - For development: `npm run mockup` opens already connected again, at http://127.0.0.1:5183 with
-  its server on port 8798, apart from the real dashboard and its data.
+  its server on port 8798. Its tasks and its browser storage are separate from the real
+  dashboard's. On Windows it still shares the real server's GitHub sign-in and backup passphrase,
+  so signing out, or turning backup encryption off, in the demo does it for real.
 
 ## 3.2.0 (2026-11-23)
 
