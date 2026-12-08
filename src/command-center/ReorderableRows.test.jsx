@@ -18,6 +18,9 @@ function layRows() {
   })
 }
 
+// How far each row has slid from its place.
+const slides = () => screen.getAllByTestId('row').map((el) => el.style.transform)
+
 function renderRows({ enabled = true, onReorder = vi.fn() } = {}) {
   render(
     <ReorderableRows tasks={TASKS} enabled={enabled} onReorder={onReorder}>
@@ -38,7 +41,7 @@ describe('ReorderableRows', () => {
     expect(screen.queryByRole('button', { name: /^Reorder/ })).toBeNull()
   })
 
-  test('dragging a handle marks the slot under the pointer and drops the row there', () => {
+  test('dragging a handle slides the rows out of its way and drops the row there', () => {
     const { onReorder } = renderRows()
     layRows()
     const handle = screen.getByRole('button', { name: 'Reorder Alpha' })
@@ -47,11 +50,14 @@ describe('ReorderableRows', () => {
     fireEvent.pointerMove(handle, { clientY: 22 })
     expect(screen.getAllByTestId('row').map((el) => el.className)).toEqual(['row', 'row', 'row'])
     fireEvent.pointerMove(handle, { clientY: 120 })
-    expect(screen.getAllByTestId('row').map((el) => el.className)).toEqual(['row is-dragging', 'row', 'row is-drop-after'])
+    expect(screen.getAllByTestId('row').map((el) => el.className)).toEqual(['row is-dragging', 'row', 'row'])
+    // The two rows it passed slide up by its height, and its own empty place goes below them.
+    expect(slides()).toEqual(['translate3d(0px, 88px, 0px)', 'translate3d(0px, -44px, 0px)', 'translate3d(0px, -44px, 0px)'])
     expect(document.body.classList.contains('is-reordering')).toBe(true)
     fireEvent.pointerUp(handle, { clientY: 120 })
     expect(onReorder).toHaveBeenCalledWith({ updates: [{ id: 'a', position: 4 }], order: ['b', 'c', 'a'], index: 2 })
     expect(document.body.classList.contains('is-reordering')).toBe(false)
+    expect(slides()).toEqual(['', '', ''])
     expect(screen.getByRole('status').textContent).toBe('Alpha moved to 3 of 3')
     // The click that ends the press does not open the menu.
     fireEvent.click(handle)
@@ -68,9 +74,10 @@ describe('ReorderableRows', () => {
     const ghost = document.querySelector('.reorder-ghost')
     expect(ghost).not.toBeNull()
     expect(ghost.getAttribute('aria-hidden')).toBe('true')
-    expect(ghost.hasAttribute('data-task-id')).toBe(false)
-    // Grabbed 20px into a row at the top, so with the pointer at 120 its top is at 100.
-    expect(ghost.style.top).toBe('100px')
+    expect(ghost.querySelector('[data-task-id], [data-testid]')).toBeNull()
+    // Lifted from a row at the top, and moved as far as the pointer, from 20 to 120.
+    expect(ghost.style.top).toBe('0px')
+    expect(ghost.style.transform).toBe('translate3d(0px, 100px, 0px)')
     expect(screen.getAllByRole('button', { name: 'Reorder Alpha' })).toHaveLength(1)
     fireEvent.pointerUp(handle, { clientY: 120 })
     expect(document.querySelector('.reorder-ghost')).toBeNull()
@@ -266,7 +273,8 @@ describe('ReorderScope under a sort other than the manual one', () => {
     expect(screen.getAllByTestId('row').map((el) => el.className)).toEqual(['row', 'row', 'row is-dragging', 'row'])
     // Past Delta, at the end of the run.
     fireEvent.pointerMove(handle, { clientY: 170 })
-    expect(screen.getAllByTestId('row').map((el) => el.className)).toEqual(['row', 'row', 'row is-dragging', 'row is-drop-after'])
+    expect(screen.getAllByTestId('row').map((el) => el.className)).toEqual(['row', 'row', 'row is-dragging', 'row'])
+    expect(slides()).toEqual(['', '', 'translate3d(0px, 44px, 0px)', 'translate3d(0px, -44px, 0px)'])
     fireEvent.pointerUp(handle, { clientY: 170 })
     expect(onReorder).toHaveBeenCalledWith({ updates: [{ id: 'c', position: 6 }], order: ['d', 'c'], index: 1 })
     expect(screen.getByRole('status').textContent).toBe('Gamma moved to 4 of 4')
@@ -301,6 +309,7 @@ describe('ReorderScope under a sort other than the manual one', () => {
     fireEvent.pointerMove(handle, { clientY: 170 })
     // No gap opens between the other group's rows: the sort, not the drop, places the row there.
     expect(screen.getAllByTestId('row').map((el) => el.className)).toEqual(['row is-dragging', 'row'])
+    expect(slides()).toEqual(['', ''])
     fireEvent.pointerUp(handle, { clientY: 170 })
     expect(onMoveAcross).toHaveBeenCalledWith({ task: SORTED[0], fromId: 'g', toId: 'h', slot: 0 })
   })

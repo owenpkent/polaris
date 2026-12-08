@@ -606,7 +606,7 @@ test.describe('My tasks', { tag: ['@flow'] }, () => {
     await expect.poll(() => reorderOrder(page, 'reorder-keys')).toEqual([`Open ${first}`, `Open ${second}`])
   })
 
-  test('under the manual sort dragging a handle drops the row where the gap opens', async ({ page, request }, testInfo) => {
+  test('under the manual sort dragging a handle drops the row where the rows make room', async ({ page, request }, testInfo) => {
     const first = await createTask(request, testInfo, 'reorder-drag', { position: endPosition() })
     const second = await createTask(request, testInfo, 'reorder-drag', { position: endPosition() })
     await openView(page)
@@ -621,48 +621,88 @@ test.describe('My tasks', { tag: ['@flow'] }, () => {
     await page.mouse.move(from.x + from.width / 2, from.y - 10, { steps: 4 })
     await page.mouse.move(from.x + from.width / 2, target.y + 6, { steps: 6 })
     await expect(rowEl(page, second)).toHaveClass(/is-dragging/)
-    await expect(rowEl(page, first)).toHaveClass(/is-drop-before/)
+    // The row it passed slides down into the place it came from.
+    await expect.poll(async () => Math.round((await rowEl(page, first).boundingBox()).y)).toBe(Math.round(target.y + target.height))
     await page.mouse.up()
     await expect.poll(() => reorderOrder(page, 'reorder-drag')).toEqual([`Open ${second}`, `Open ${first}`])
     await expect(page.getByRole('menu')).toHaveCount(0)
   })
 
-  // The rows part where the held row would land, which moves what the pointer is over. Measured
-  // as it stands, the pointer would chase the gap it opened, and the mark would flicker or jump.
-  test('under the manual sort the gap a held row opens stays put under a still pointer', async ({ page, request }, testInfo) => {
-    const held = await createTask(request, testInfo, 'reorder-gap', { position: endPosition() })
-    const middle = await createTask(request, testInfo, 'reorder-gap', { position: endPosition() })
-    const last = await createTask(request, testInfo, 'reorder-gap', { position: endPosition() })
+  // The rows slide past the held row rather than the list opening a second space for it, so the
+  // list keeps its length, a still pointer has one answer, and nothing jumps on the way or at the
+  // end: the row lands where the empty place was.
+  test('under the manual sort the rows slide past a held row and the list never grows', async ({ page, request }, testInfo) => {
+    const held = await createTask(request, testInfo, 'reorder-slide', { position: endPosition() })
+    const middle = await createTask(request, testInfo, 'reorder-slide', { position: endPosition() })
+    const last = await createTask(request, testInfo, 'reorder-slide', { position: endPosition() })
     await openView(page)
     await manualSort(page)
     await rowEl(page, middle).evaluate((el) => el.scrollIntoView({ block: 'center' }))
+    const top = async (title) => Math.round((await rowEl(page, title).boundingBox()).y)
+    const rest = { held: await top(held), middle: await top(middle), last: await top(last) }
     const from = await page.getByRole('button', { name: `Reorder ${held}` }).boundingBox()
+    const height = (await rowEl(page, held).boundingBox()).height
     const x = from.x + from.width / 2
-    // Where the last row sits with no gap open: the pointer positions below are measured from here.
-    const rest = await rowEl(page, last).boundingBox()
-    const gapOpened = (row, side) => expect.poll(() => row.evaluate((el, s) => parseFloat(getComputedStyle(el)[s]), side)).toBeGreaterThan(30)
-    await page.mouse.move(x, from.y + from.height / 2)
+    const y = from.y + from.height / 2
+    const tops = async () => ({ held: await top(held), middle: await top(middle), last: await top(last) })
+    await page.mouse.move(x, y)
     await page.mouse.down()
-    await page.mouse.move(x, from.y + from.height + 4, { steps: 4 })
 
-    // Under the last row of the group: its bottom edge moves with the gap.
-    await page.mouse.move(x, rest.y + rest.height - 6, { steps: 6 })
-    await expect(rowEl(page, last)).toHaveClass(/is-drop-after/)
-    await gapOpened(rowEl(page, last), 'marginBottom')
-    await page.mouse.move(x, rest.y + rest.height - 5)
-    await expect(rowEl(page, last)).toHaveClass(/is-drop-after/)
+    // Picked up, before it reaches the next row: the empty groups show as drop targets, and the
+    // rows under the pointer stay where they are.
+    await page.mouse.move(x, y + 8, { steps: 3 })
+    await expect(rowEl(page, held)).toHaveClass(/is-dragging/)
+    await expect.poll(tops).toEqual(rest)
+    const pageHeight = await page.evaluate(() => document.documentElement.scrollHeight)
 
-    // Over a row, which moves down out from under the pointer: the pointer is now in the gap.
-    await page.mouse.move(x, rest.y + 6, { steps: 4 })
-    await expect(rowEl(page, last)).toHaveClass(/is-drop-before/)
-    await gapOpened(rowEl(page, last), 'marginTop')
-    await page.mouse.move(x, rest.y + 7)
-    await expect(rowEl(page, last)).toHaveClass(/is-drop-before/)
+    // Most of the way over the next row: it has slid up, and its place is the held row's.
+    await page.mouse.move(x, y + height * 0.75, { steps: 4 })
+    await expect.poll(tops).toEqual({ held: rest.middle, middle: rest.held, last: rest.last })
+    await page.mouse.move(x, y + height * 0.75 + 1)
+    await expect.poll(tops).toEqual({ held: rest.middle, middle: rest.held, last: rest.last })
+    expect(await page.evaluate(() => document.documentElement.scrollHeight)).toBe(pageHeight)
 
+    // Back: it slides down again. Esc then puts everything where it was.
+    await page.mouse.move(x, y + 4, { steps: 4 })
+    await expect.poll(tops).toEqual(rest)
+    await page.mouse.move(x, y + height * 1.75, { steps: 6 })
+    await expect.poll(tops).toEqual({ held: rest.last, middle: rest.held, last: rest.middle })
     await page.keyboard.press('Escape')
     await page.mouse.up()
     await expect(rowEl(page, held)).not.toHaveClass(/is-dragging/)
-    await expect.poll(() => reorderOrder(page, 'reorder-gap')).toEqual([`Open ${held}`, `Open ${middle}`, `Open ${last}`])
+    await expect.poll(tops).toEqual(rest)
+
+    // Dropped, it stays where the empty place was, and the copy is gone once it has landed.
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    await page.mouse.move(x, y + height * 1.75, { steps: 8 })
+    await expect.poll(tops).toEqual({ held: rest.last, middle: rest.held, last: rest.middle })
+    await page.mouse.up()
+    expect(await tops()).toEqual({ held: rest.last, middle: rest.held, last: rest.middle })
+    await expect(page.locator('[inert][aria-hidden="true"]')).toHaveCount(0)
+    await expect.poll(() => reorderOrder(page, 'reorder-slide')).toEqual([`Open ${middle}`, `Open ${last}`, `Open ${held}`])
+  })
+
+  test('a row held still at the edge of the window goes on scrolling the page', async ({ page, request }, testInfo) => {
+    const title = await createTask(request, testInfo, 'reorder-scroll', { position: endPosition() })
+    // A short window, so the list is longer than it at any width.
+    await page.setViewportSize({ width: page.viewportSize().width, height: 480 })
+    await openView(page)
+    await manualSort(page)
+    await rowEl(page, title).evaluate((el) => el.scrollIntoView({ block: 'center' }))
+    const from = await page.getByRole('button', { name: `Reorder ${title}`, exact: true }).boundingBox()
+    const x = from.x + from.width / 2
+    await page.mouse.move(x, from.y + from.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(x, page.viewportSize().height - 20, { steps: 6 })
+    const scrolled = () => page.evaluate(() => window.scrollY)
+    const start = await scrolled()
+    await expect.poll(scrolled).toBeGreaterThan(start + 100)
+    await page.keyboard.press('Escape')
+    await page.mouse.up()
+    const end = await scrolled()
+    await page.evaluate(() => new Promise((done) => { requestAnimationFrame(() => requestAnimationFrame(done)) }))
+    expect(await scrolled()).toBe(end)
   })
 
   // Under the manual sort with the default grouping, a row can leave its day: the group it lands

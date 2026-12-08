@@ -49,7 +49,7 @@ export default function TaskGroupSection({
   reorderable = false,
   onReorder,
 }) {
-  // While a row is dragged, a collapsed or empty group has no rows to mark, so its header shows
+  // While a row is dragged, a collapsed or empty group has no rows to part, so its header shows
   // the drop (a drop on it goes to the top of the group), as does a group the row would join as a
   // whole under a sort other than the manual one, which places it (`drag.whole`).
   const scope = useReorderScope()
