@@ -541,6 +541,10 @@ test.describe('shots', { tag: ['@visual'] }, () => {
     await toggle.click()
     await expect(page.getByRole('button', { name: 'Open Book the accessible taxi', exact: true }).first()).toBeVisible()
     await shot(page, testInfo, 'mytasks', 'subtasks')
+    // The Add subtask row's box open with a name typed: its ring stays off the words.
+    await page.getByRole('button', { name: `Add subtask to ${parentTitle}`, exact: true }).click()
+    await page.getByRole('textbox', { name: `New subtask of ${parentTitle}`, exact: true }).fill('Batteries')
+    await shot(page, testInfo, 'mytasks', 'subtasks-add')
   })
 
   test('mytasks: sort menu', async ({ page }, testInfo) => {

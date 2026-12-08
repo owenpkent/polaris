@@ -165,6 +165,12 @@ export default function AddSubtaskRow({ parent, depth, gridTemplateColumns, hand
     afterRelease(() => setTimeout(closeIfLeftEmpty, 0))
   }
 
+  function keepFocus(e) {
+    if (e.target === inputRef.current || e.target.closest('.inline-add-error')) return
+    e.preventDefault()
+    inputRef.current?.focus()
+  }
+
   // An IME composition in progress: the Enter that confirms a candidate does not add.
   const composing = useRef(false)
 
@@ -172,6 +178,8 @@ export default function AddSubtaskRow({ parent, depth, gridTemplateColumns, hand
     if (composing.current || e.nativeEvent.isComposing || e.keyCode === 229) return
     if (e.key === 'Enter') {
       e.preventDefault()
+      // From the error's words, which the retry takes away: focus would go with them.
+      inputRef.current?.focus()
       commit()
     } else if (e.key === 'Escape') {
       e.preventDefault()
@@ -192,10 +200,16 @@ export default function AddSubtaskRow({ parent, depth, gridTemplateColumns, hand
     <div
       ref={rowRef}
       className="mytasks-grid add-subtask-row"
+      // A press beside the box, under the other columns, is still in the row: the box keeps focus.
+      // Taking it away would leave a name that no later click saves.
+      onMouseDown={editing ? keepFocus : undefined}
       style={{ gridTemplateColumns, alignItems: 'center', minHeight: 'var(--row)', borderBottom: '1px solid var(--bd)' }}
     >
       <span aria-hidden="true" />
-      <span className="mytasks-name" style={{ gridColumn: '2 / -1', paddingRight: 12 }}>
+      {/* The box is as wide as the Name column, where the names above it are. A phone has no columns,
+          and a name's room there is what its date leaves, so the box has the row, for more to show
+          while typing. The button at rest is the whole row at any width. */}
+      <span className="mytasks-name" style={{ gridColumn: !editing ? '2 / -1' : handleColumn ? '2 / span 2' : '2', paddingRight: 12 }}>
         {indent > 0 && <span aria-hidden="true" style={{ flex: '0 0 auto', width: indent }} />}
         {editing ? (
           <>
@@ -223,7 +237,9 @@ export default function AddSubtaskRow({ parent, depth, gridTemplateColumns, hand
           </button>
         )}
       </span>
-      {error && <span className="inline-add-error" style={{ gridColumn: '2 / -1', paddingLeft: `calc(var(--nest-indent, 0px) + ${indent + 44 + 6}px)` }}>{error}</span>}
+      {/* Its words can be selected, to copy them. Focus goes to it on that press, so it is still in
+          the row, and a click elsewhere, Enter, or Esc does from there what it does from the box. */}
+      {error && <span tabIndex={-1} onBlur={handleBlur} onKeyDown={handleKeyDown} className="inline-add-error" style={{ gridColumn: '2 / -1', paddingLeft: indent + 44 + 6 }}>{error}</span>}
     </div>
   )
 }
