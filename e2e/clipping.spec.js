@@ -844,8 +844,8 @@ test.describe('nothing is cut off between the breakpoint and the desktop width',
     for (const view of ['mytasks', 'inbox', 'board', 'goals', 'projects', 'checklists', 'threads', 'rules', 'digest', 'github', 'settings']) {
       test(`${view} at ${width}px`, async ({ page }, testInfo) => {
         // My tasks took 27s of the 30s limit on CI's Windows runner at two of these widths on main, and
-        // ran out of it at the third, so these scans get the time too.
-        test.slow()
+        // ran out of it at the third. The other views take under 10s, so they keep the usual limit.
+        if (view === 'mytasks') test.slow()
         test.skip(testInfo.project.use.viewport.width !== 1280, 'desktop project only')
         await page.setViewportSize({ width, height: 800 })
         await openView(page, view)
