@@ -14,7 +14,6 @@ import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
-import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -24,7 +23,7 @@ const DB_PATH = join(DATA_DIR, 'polaris.db')
 export const REAL_PORT = 8788
 export const DEMO_PORT = 8798
 export const DASHBOARD_PORT = 5183
-const DASHBOARD_URL = `http://localhost:${DASHBOARD_PORT}`
+const DASHBOARD_URL = `http://127.0.0.1:${DASHBOARD_PORT}`
 
 /** The options, or `{ error }` saying what is wrong with them. */
 export function parseArgs(argv) {
@@ -67,6 +66,62 @@ function openBrowser(url) {
   spawn(command, commandArgs, { stdio: 'ignore', detached: true }).on('error', () => {}).unref()
 }
 
+// Starts one of the demo's two servers, its output shown here and readable by whenReady.
+function start(args, options) {
+  const child = spawn(process.execPath, args, { ...options, stdio: ['inherit', 'pipe', 'inherit'] })
+  child.stdout.on('data', (chunk) => process.stdout.write(chunk))
+  return child
+}
+
+/** Waits until `child` prints `said`, which it does once it is listening. Throws if it ends first. */
+export function whenReady(child, said, what) {
+  return new Promise((resolve, reject) => {
+    let printed = ''
+    child.stdout.on('data', (chunk) => {
+      printed += chunk
+      if (printed.includes(said)) resolve()
+    })
+    const failed = () => reject(new Error(`${what} did not start, so the demo was not opened. Is its port already in use?`))
+    child.on('error', failed)
+    child.on('exit', failed)
+  })
+}
+
+/**
+ * Starts the demo's server and then its dashboard, and opens the dashboard with the token in its
+ * address. Not before both say they are listening: an address already in use belongs to something
+ * else, which would be handed the token. If either does not start, whatever did is stopped.
+ */
+export async function launch({ port, env, startChild = start, readToken = () => readFileSync(join(DATA_DIR, 'api-token'), 'utf8').trim(), open = openBrowser, copy = copyToClipboard, onExit = (fn) => process.on('exit', fn) }) {
+  const children = []
+  const stop = () => {
+    for (const child of children) if (child.exitCode === null) child.kill()
+  }
+  onExit(stop)
+  try {
+    const server = startChild(['src/cli.ts', 'serve', '--port', String(port)], { cwd: CC, env })
+    children.push(server)
+    await whenReady(server, 'listening at', `The demo's server (port ${port})`)
+    const vite = startChild(['node_modules/vite/bin/vite.js', '--host', '127.0.0.1', '--port', String(DASHBOARD_PORT), '--strictPort'], { cwd: ROOT })
+    children.push(vite)
+    await whenReady(vite, 'ready in', `The demo's dashboard (port ${DASHBOARD_PORT})`)
+    if (server.exitCode !== null) throw new Error(`The demo's server (port ${port}) stopped, so the demo was not opened.`)
+    const serverUrl = `http://127.0.0.1:${port}`
+    const token = readToken()
+    console.log()
+    console.log(`Dashboard:  ${DASHBOARD_URL} (opens already connected)`)
+    console.log(`Server URL: ${serverUrl}`)
+    if (copy(token)) console.log('API token also copied to the clipboard, in case the Connection page asks for it.')
+    console.log('Press Ctrl+C to stop.')
+    console.log()
+    open(`${DASHBOARD_URL}/#${new URLSearchParams({ 'cc-url': serverUrl, 'cc-token': token })}`)
+    return { children, stop }
+  } catch (err) {
+    stop()
+    throw err
+  }
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2))
   if (args.error) {
@@ -96,42 +151,16 @@ async function main() {
     run(process.execPath, ['src/dev/seed-demo.ts'], { cwd: CC, env })
   }
 
-  const children = []
-  const stopAll = () => {
-    for (const child of children) if (child.exitCode === null) child.kill()
-  }
-  process.on('SIGINT', stopAll)
-  process.on('SIGTERM', stopAll)
-  process.on('exit', stopAll)
-
-  children.push(spawn(process.execPath, ['src/cli.ts', 'serve', '--port', String(args.port)], { cwd: CC, env, stdio: 'inherit' }))
-
-  const tokenFile = join(DATA_DIR, 'api-token')
-  for (let i = 0; i < 50 && !existsSync(tokenFile); i++) await sleep(100)
-  if (!existsSync(tokenFile)) {
-    console.error(`The server did not write ${tokenFile}. Is port ${args.port} already in use?`)
-    stopAll()
+  let demo = null
+  process.on('SIGINT', () => process.exit(0))
+  process.on('SIGTERM', () => process.exit(0))
+  try {
+    demo = await launch({ port: args.port, env })
+  } catch (err) {
+    console.error(err.message)
     process.exit(1)
   }
-  const token = readFileSync(tokenFile, 'utf8').trim()
-  const serverUrl = `http://127.0.0.1:${args.port}`
-
-  console.log()
-  console.log(`Dashboard:  ${DASHBOARD_URL} (opens already connected)`)
-  console.log(`Server URL: ${serverUrl}`)
-  if (copyToClipboard(token)) console.log('API token also copied to the clipboard, in case the Connection page asks for it.')
-  console.log('Press Ctrl+C to stop.')
-  console.log()
-
-  const vite = spawn(process.execPath, ['node_modules/vite/bin/vite.js', '--port', String(DASHBOARD_PORT), '--strictPort'], { cwd: ROOT, stdio: 'inherit' })
-  children.push(vite)
-  await sleep(2000)
-  openBrowser(`${DASHBOARD_URL}/#${new URLSearchParams({ 'cc-url': serverUrl, 'cc-token': token })}`)
-
-  vite.on('exit', (code) => {
-    stopAll()
-    process.exit(code ?? 0)
-  })
+  for (const child of demo.children) child.on('exit', (code) => process.exit(code ?? 0))
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main()
