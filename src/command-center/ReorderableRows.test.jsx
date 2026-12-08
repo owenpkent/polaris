@@ -83,6 +83,20 @@ describe('ReorderableRows', () => {
     expect(document.querySelector('.reorder-ghost')).toBeNull()
   })
 
+  test('a pointer that leaves the window holds the row at its edge', () => {
+    renderRows()
+    layRows()
+    const handle = screen.getByRole('button', { name: 'Reorder Alpha' })
+    fireEvent.pointerDown(handle, { isPrimary: true, button: 0, pointerId: 1, clientY: 20 })
+    const ghostAt = (clientY) => {
+      fireEvent.pointerMove(handle, { clientY })
+      return document.querySelector('.reorder-ghost').style.transform
+    }
+    expect(ghostAt(window.innerHeight + 600)).toBe(`translate3d(0px, ${window.innerHeight - 20}px, 0px)`)
+    expect(ghostAt(-600)).toBe('translate3d(0px, -20px, 0px)')
+    fireEvent.keyDown(window, { key: 'Escape' })
+  })
+
   test('the held row\'s copy goes when the handle is taken out of the page, and when the list goes', () => {
     const { unmount } = render(
       <ReorderableRows tasks={TASKS} enabled onReorder={vi.fn()}>

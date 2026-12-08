@@ -712,17 +712,24 @@ test.describe('My tasks', { tag: ['@flow'] }, () => {
 
   // Holds a task's handle and moves it to the header of the named group, which a range group
   // only shows once a row is held. Returns with the button still down.
+  //
+  // The header has to be in the window, clear of the edges where the page scrolls under the pointer,
+  // so the row starts near it: at the end of its group, with any group in between collapsed.
   async function dragToHeader(page, title, header) {
-    const handle = page.getByRole('button', { name: `Reorder ${title}` })
+    const handle = page.getByRole('button', { name: `Reorder ${title}`, exact: true })
     await rowEl(page, title).evaluate((el) => el.scrollIntoView({ block: 'center' }))
     const from = await handle.boundingBox()
-    await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2)
+    const x = from.x + from.width / 2
+    await page.mouse.move(x, from.y + from.height / 2)
     await page.mouse.down()
-    await page.mouse.move(from.x + from.width / 2, from.y + 20, { steps: 4 })
-    const target = page.getByRole('button', { name: `Collapse ${header}` })
+    await page.mouse.move(x, from.y + from.height / 2 + 8, { steps: 4 })
+    await expect(rowEl(page, title)).toHaveClass(/is-dragging/)
+    const target = page.getByRole('button', { name: new RegExp(`^(Collapse|Expand) ${header}$`) })
     await expect(target).toBeVisible()
     const box = await target.boundingBox()
-    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 8 })
+    const y = box.y + box.height / 2
+    expect(y > 100 && y < page.viewportSize().height - 100, `the ${header} header is at ${y}px, too near the edge or past it`).toBe(true)
+    await page.mouse.move(x, y, { steps: 8 })
   }
 
   // The store puts a new task first; one added from the list's own row stays where it was typed,
@@ -796,11 +803,12 @@ test.describe('My tasks', { tag: ['@flow'] }, () => {
     await openView(page)
     await expect(dueButton(page, title)).toContainText('Tomorrow')
 
-    // Up onto the header too, from a group below it: the day is the one under the pointer.
+    // Up onto the header too, from the group below it: the day is the one under the pointer.
     const soon = new Date(Date.now() + 3 * 86400000)
     const dueAt = [soon.getFullYear(), String(soon.getMonth() + 1).padStart(2, '0'), String(soon.getDate()).padStart(2, '0')].join('-')
     const below = await createTask(request, testInfo, 'day-drag-below', { dueAt, priority: 'urgent' })
     await openView(page)
+    await page.getByRole('button', { name: 'Collapse Tomorrow' }).click()
     await dragToHeader(page, below, 'Tomorrow')
     await expect(page.locator('[data-reorder-group="tomorrow"] [data-reorder-header]')).toHaveClass(/is-drop-target/)
     await page.mouse.up()
@@ -808,9 +816,10 @@ test.describe('My tasks', { tag: ['@flow'] }, () => {
   })
 
   test('dragging a row into Next 7 days opens the date picker on it; Escape puts the row back, a pick saves', async ({ page, request }, testInfo) => {
-    const title = await createTask(request, testInfo, 'range-drag')
+    const title = await createTask(request, testInfo, 'range-drag', { position: endPosition() })
     await openView(page)
     await manualSort(page)
+    await page.getByRole('button', { name: 'Collapse Tomorrow' }).click()
     await dragToHeader(page, title, 'Next 7 days')
     await page.mouse.up()
     const picker = page.getByRole('dialog', { name: `Due date for ${title}` })
@@ -828,6 +837,7 @@ test.describe('My tasks', { tag: ['@flow'] }, () => {
     await expect(picker).toBeVisible()
     await picker.getByRole('button', { name: 'Tomorrow', exact: true }).click()
     await expect(picker).toHaveCount(0)
+    await page.getByRole('button', { name: 'Expand Tomorrow' }).click()
     await expect(dueButton(page, title)).toContainText('Tomorrow')
     await openView(page)
     await expect(dueButton(page, title)).toContainText('Tomorrow')

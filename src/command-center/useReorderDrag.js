@@ -233,7 +233,9 @@ export function useReorderDrag({ enabled, crossGroup = false, whole = false, isC
     }
 
     const onMove = (ev) => {
-      y = ev.clientY
+      // A mouse goes on moving past the window's edge. The row stops at the edge, so it lands where
+      // it can be seen, and so does the date picker a drop can open on it.
+      y = Math.max(0, Math.min(window.innerHeight, ev.clientY))
       if (!active) {
         if (Math.abs(y - startY) < DRAG_THRESHOLD_PX) return
         if (!row || !read()) return
