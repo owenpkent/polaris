@@ -4,6 +4,11 @@
 //   npm run mockup                  reuse the scratch database from the last run
 //   npm run mockup -- --fresh       rebuild it from scratch
 //   npm run mockup -- --port 8790   use another API port
+//
+// Neither address is one the real dashboard or server uses. A browser keeps edits made offline per
+// dashboard address, and sends them to the server they were made against by its address
+// (src/command-center/outbox.js). A demo at the real addresses would be handed the owner's waiting
+// edits, save them in the scratch database, and have them dropped from the queue.
 
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
@@ -16,23 +21,27 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const CC = join(ROOT, 'command-center')
 const DATA_DIR = join(tmpdir(), 'polaris-mockup')
 const DB_PATH = join(DATA_DIR, 'polaris.db')
-const DASHBOARD_URL = 'http://localhost:5173'
+export const REAL_PORT = 8788
+export const DEMO_PORT = 8798
+export const DASHBOARD_PORT = 5183
+const DASHBOARD_URL = `http://localhost:${DASHBOARD_PORT}`
 
-function parseArgs(argv) {
-  const args = { fresh: false, port: 8788 }
+/** The options, or `{ error }` saying what is wrong with them. */
+export function parseArgs(argv) {
+  const args = { fresh: false, port: DEMO_PORT }
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--fresh') args.fresh = true
     else if (argv[i] === '--port') args.port = Number(argv[++i])
-    else {
-      console.error(`Unknown option: ${argv[i]}\nUsage: npm run mockup -- [--fresh] [--port <number>]`)
-      process.exit(2)
-    }
+    else return { error: `Unknown option: ${argv[i]}\nUsage: npm run mockup -- [--fresh] [--port <number>]` }
   }
-  if (!Number.isInteger(args.port) || args.port < 1 || args.port > 65535) {
-    console.error('--port needs a number between 1 and 65535')
-    process.exit(2)
-  }
+  if (!Number.isInteger(args.port) || args.port < 1 || args.port > 65535) return { error: '--port needs a number between 1 and 65535' }
+  if (args.port === REAL_PORT) return { error: `Port ${REAL_PORT} is the real server's. Edits waiting for it could be sent to the demo, so pick another.` }
   return args
+}
+
+/** What the demo's server runs with: its own database and backups, open to its own dashboard. */
+export function serverEnv(env) {
+  return { ...env, CC_DB: DB_PATH, CC_BACKUP_DIR: join(dirname(DB_PATH), 'backups'), CC_CORS_ORIGINS: DASHBOARD_URL }
 }
 
 /** Run one step to completion. A required step that fails ends the script. */
@@ -60,10 +69,14 @@ function openBrowser(url) {
 
 async function main() {
   const args = parseArgs(process.argv.slice(2))
+  if (args.error) {
+    console.error(args.error)
+    process.exit(2)
+  }
   // Its own backup folder. The secret store is shared with the real server on purpose, so the
   // mockup shows the real GitHub sign-in (command-center/README.md, GitHub setup). That also means
   // a backup passphrase set from the mockup's Backups card is the real one.
-  const env = { ...process.env, CC_DB: DB_PATH, CC_BACKUP_DIR: join(dirname(DB_PATH), 'backups') }
+  const env = serverEnv(process.env)
 
   if (args.fresh) rmSync(DATA_DIR, { recursive: true, force: true })
 
@@ -110,7 +123,7 @@ async function main() {
   console.log('Press Ctrl+C to stop.')
   console.log()
 
-  const vite = spawn(process.execPath, ['node_modules/vite/bin/vite.js'], { cwd: ROOT, stdio: 'inherit' })
+  const vite = spawn(process.execPath, ['node_modules/vite/bin/vite.js', '--port', String(DASHBOARD_PORT), '--strictPort'], { cwd: ROOT, stdio: 'inherit' })
   children.push(vite)
   await sleep(2000)
   openBrowser(`${DASHBOARD_URL}/#${new URLSearchParams({ 'cc-url': serverUrl, 'cc-token': token })}`)
@@ -121,4 +134,4 @@ async function main() {
   })
 }
 
-main()
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main()
