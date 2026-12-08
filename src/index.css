@@ -1103,10 +1103,12 @@ body.is-reordering .mytasks-row { transition: margin 0.12s ease-out, background 
 .add-subtask-btn:hover { background: var(--bg-hover); color: var(--t1); }
 .add-subtask-plus { display: flex; align-items: center; justify-content: center; flex: 0 0 auto; width: var(--target); height: var(--row); color: var(--t3); }
 .add-subtask-btn:hover .add-subtask-plus { color: var(--t1); }
-.add-subtask-row > .mytasks-name > .add-subtask-input { min-width: 0; flex: 1 1 auto; }
-.add-subtask-input:focus-visible { outline-offset: 4px; border-radius: 2px; }
+/* A list's focus rings are drawn inside (.mytasks-list :focus-visible), so the box reaches 6px past
+   its words at each end to keep the ring off them. The margins take that back, so the words still
+   start where a subtask's name starts. */
+.add-subtask-row > .mytasks-name > .add-subtask-input { min-width: 0; flex: 1 1 auto; margin: 0 -6px; padding: 0 6px; }
 @media (max-width: 640px) {
-  .add-subtask-btn, .add-subtask-input { font-size: 0.9375rem; }
+  .add-subtask-btn, .add-subtask-row .add-subtask-input { font-size: 0.9375rem; }
 }
 
 /* A row's name cell (TaskRow.jsx): the name, which is shortened when it must be, then Waiting

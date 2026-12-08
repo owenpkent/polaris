@@ -89,6 +89,26 @@ test.describe('text stays in line when an edit opens', { tag: ['@flow'] }, () =>
     expectInLine(await textStart(panel.getByRole('textbox', { name: 'Subtask name' })), subName, 'the new subtask name')
   })
 
+  test('a subtask added under a task in the list is typed in line, with its focus ring off the words', async ({ page, request }, testInfo) => {
+    const parent = await createTask(request, testInfo, 'align list parent')
+    const tasks = await (await request.get('/api/tasks', { headers: { Authorization: `Bearer ${TOKEN}` } })).json()
+    const parentId = (tasks.tasks || tasks).find((t) => t.title === parent).id
+    const sub = await createTask(request, testInfo, 'align list subtask', { parentId, dueAt: null })
+    await openView(page)
+    await page.getByRole('button', { name: `1 open subtask of ${parent}`, exact: true }).click()
+    const subName = await textStart(page.getByRole('button', { name: `Rename ${sub}`, exact: true }))
+    await page.getByRole('button', { name: `Add subtask to ${parent}`, exact: true }).click()
+    const box = page.getByRole('textbox', { name: `New subtask of ${parent}`, exact: true })
+    await box.fill('b')
+    expectInLine(await textStart(box), subName, 'the new subtask name')
+    // From the words to the ring's nearer edge: the ring once covered the first letter.
+    const gap = await box.evaluate((el) => {
+      const cs = getComputedStyle(el)
+      return parseFloat(cs.borderLeftWidth) + parseFloat(cs.paddingLeft) + parseFloat(cs.outlineOffset)
+    })
+    expect(gap, 'the space between the focus ring and the words').toBeGreaterThanOrEqual(2)
+  })
+
   test('a new Board card is typed in line with the card titles in its lane', async ({ page, request }, testInfo) => {
     const title = await createTask(request, testInfo, 'align card', { project: 'ui-test-project', section: 'Backlog', dueAt: null })
     await openView(page, 'board')
