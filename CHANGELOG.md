@@ -3,6 +3,26 @@
 Each release is a signed tag `vX.Y.Z` (docs/releases.md). An entry names any schema migration it
 carries, because `cc update` snapshots the database before one and a rollback restores it.
 
+## 3.3.0 (2026-12-08)
+
+No migration.
+
+- Dragging a task in My tasks moves the way you would expect. The rows it passes slide out of its
+  way, instead of a second gap opening in the list, and on release it glides into place (unless
+  your system asks for reduced motion). Held near the top or bottom of the window, it keeps
+  scrolling the page. Subtasks shown under a task move with it. The row's menu and the arrow keys
+  work as before.
+- The box for adding a subtask in My tasks no longer covers the first letter you type. On a
+  computer it is as wide as the Name column instead of the whole list, and a press beside it
+  leaves it open. If a subtask cannot be saved, Enter or Esc also works after you have selected
+  the error to copy it.
+- Under the manual sort, subtasks shown under a task are indented, so they no longer line up with
+  the task itself.
+- Clicking or tapping away from a new task while "When is it due?" is open adds the task with the
+  day you picked. Before, it sat unsaved until you went back to it.
+- For development: `npm run mockup` opens already connected again, at http://127.0.0.1:5183 with
+  its server on port 8798, apart from the real dashboard and its data.
+
 ## 3.2.0 (2026-11-23)
 
 No migration.
