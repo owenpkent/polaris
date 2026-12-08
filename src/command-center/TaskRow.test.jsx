@@ -600,6 +600,31 @@ describe('TaskTree Add subtask row', () => {
     expect(box.value).toBe('Pack the bags')
   })
 
+  test('why a create failed can be selected, and a click elsewhere after that still adds the name, once', async () => {
+    const onAddSubtask = vi.fn().mockRejectedValueOnce(new Error('Server said no')).mockResolvedValue(undefined)
+    const { parent } = renderTree({ onAddSubtask })
+    expand()
+    fireEvent.click(addButton())
+    const box = screen.getByRole('textbox', { name: 'New subtask of Plan the trip' })
+    fireEvent.change(box, { target: { value: 'Pack the bags' } })
+    fireEvent.keyDown(box, { key: 'Enter' })
+    const why = await screen.findByText('Server said no')
+    // The press is the browser's to select with, and focus goes to the words.
+    fireEvent.pointerDown(why)
+    expect(fireEvent.mouseDown(why)).toBe(true)
+    act(() => why.focus())
+    fireEvent.pointerUp(why)
+    fireEvent.click(why)
+    expect(document.activeElement).toBe(why)
+    expect(onAddSubtask).toHaveBeenCalledTimes(1)
+
+    fireEvent.pointerDown(document.body)
+    act(() => why.blur())
+    fireEvent.pointerUp(document.body)
+    await waitFor(() => expect(onAddSubtask).toHaveBeenCalledTimes(2))
+    expect(onAddSubtask).toHaveBeenLastCalledWith(parent, 'Pack the bags')
+  })
+
   test('leaving it empty closes it', () => {
     renderTree()
     expand()

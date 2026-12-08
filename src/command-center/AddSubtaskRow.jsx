@@ -166,7 +166,7 @@ export default function AddSubtaskRow({ parent, depth, gridTemplateColumns, hand
   }
 
   function keepFocus(e) {
-    if (e.target === inputRef.current) return
+    if (e.target === inputRef.current || e.target.closest('.inline-add-error')) return
     e.preventDefault()
     inputRef.current?.focus()
   }
@@ -235,7 +235,9 @@ export default function AddSubtaskRow({ parent, depth, gridTemplateColumns, hand
           </button>
         )}
       </span>
-      {error && <span className="inline-add-error" style={{ gridColumn: '2 / -1', paddingLeft: `calc(var(--nest-indent, 0px) + ${indent + 44 + 6}px)` }}>{error}</span>}
+      {/* Its words can be selected, to copy them. Focus goes to it on that press, so it is still in
+          the row, and a click elsewhere after that adds the name as leaving the box does. */}
+      {error && <span tabIndex={-1} onBlur={handleBlur} className="inline-add-error" style={{ gridColumn: '2 / -1', paddingLeft: indent + 44 + 6 }}>{error}</span>}
     </div>
   )
 }
