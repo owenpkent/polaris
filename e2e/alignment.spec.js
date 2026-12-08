@@ -107,6 +107,10 @@ test.describe('text stays in line when an edit opens', { tag: ['@flow'] }, () =>
       return parseFloat(cs.borderLeftWidth) + parseFloat(cs.paddingLeft) + parseFloat(cs.outlineOffset)
     })
     expect(gap, 'the space between the focus ring and the words').toBeGreaterThanOrEqual(2)
+    // The box stays in the Name column, where the subtask above keeps its panel button at the end.
+    const open = await page.getByRole('button', { name: `Open ${sub}`, exact: true }).boundingBox()
+    const edge = await box.boundingBox()
+    expect(edge.x + edge.width, 'the right edge of the box').toBeLessThanOrEqual(open.x + open.width + 8)
   })
 
   test('a new Board card is typed in line with the card titles in its lane', async ({ page, request }, testInfo) => {

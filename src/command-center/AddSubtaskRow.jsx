@@ -195,7 +195,9 @@ export default function AddSubtaskRow({ parent, depth, gridTemplateColumns, hand
       style={{ gridTemplateColumns, alignItems: 'center', minHeight: 'var(--row)', borderBottom: '1px solid var(--bd)' }}
     >
       <span aria-hidden="true" />
-      <span className="mytasks-name" style={{ gridColumn: '2 / -1', paddingRight: 12 }}>
+      {/* The box is as wide as the Name column, where the names above it are; the button at rest is
+          the whole row. */}
+      <span className="mytasks-name" style={{ gridColumn: !editing ? '2 / -1' : handleColumn ? '2 / span 2' : '2', paddingRight: 12 }}>
         {indent > 0 && <span aria-hidden="true" style={{ flex: '0 0 auto', width: indent }} />}
         {editing ? (
           <>
