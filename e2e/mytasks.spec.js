@@ -795,6 +795,16 @@ test.describe('My tasks', { tag: ['@flow'] }, () => {
     await expect(page.locator('[data-reorder-group="tomorrow"]').getByRole('button', { name: `Open ${title}` })).toBeVisible()
     await openView(page)
     await expect(dueButton(page, title)).toContainText('Tomorrow')
+
+    // Up onto the header too, from a group below it: the day is the one under the pointer.
+    const soon = new Date(Date.now() + 3 * 86400000)
+    const dueAt = [soon.getFullYear(), String(soon.getMonth() + 1).padStart(2, '0'), String(soon.getDate()).padStart(2, '0')].join('-')
+    const below = await createTask(request, testInfo, 'day-drag-below', { dueAt, priority: 'urgent' })
+    await openView(page)
+    await dragToHeader(page, below, 'Tomorrow')
+    await expect(page.locator('[data-reorder-group="tomorrow"] [data-reorder-header]')).toHaveClass(/is-drop-target/)
+    await page.mouse.up()
+    await expect(dueButton(page, below)).toContainText('Tomorrow')
   })
 
   test('dragging a row into Next 7 days opens the date picker on it; Escape puts the row back, a pick saves', async ({ page, request }, testInfo) => {

@@ -1,5 +1,5 @@
 import { describe, test, expect, vi, afterEach } from 'vitest'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import ReorderableRows, { ReorderScope } from './ReorderableRows'
 import ReorderHandle from './ReorderHandle'
 
@@ -312,5 +312,88 @@ describe('ReorderScope under a sort other than the manual one', () => {
     expect(slides()).toEqual(['', ''])
     fireEvent.pointerUp(handle, { clientY: 170 })
     expect(onMoveAcross).toHaveBeenCalledWith({ task: SORTED[0], fromId: 'g', toId: 'h', slot: 0 })
+  })
+
+  // Today 0 to 88, Tomorrow 88 to 176, Later 176 to 264: each a 44px header and a 44px row.
+  test('a whole-group drop goes to the group under the pointer, from below as from above', () => {
+    const day = (id, i) => ({ id, label: id, tasks: [{ id: `${id}-1`, title: `In ${id}`, priority: 'high', position: i }] })
+    const groups = ['today', 'tomorrow', 'later'].map(day)
+    const { onMoveAcross } = renderSorted({ groups })
+    const rect = (top, height) => () => ({ top, bottom: top + height, height, left: 0, right: 500, width: 500 })
+    groups.forEach((g, i) => {
+      screen.getByTestId(`group-${g.id}`).getBoundingClientRect = rect(i * 88, 88)
+      screen.getByTestId(`header-${g.id}`).getBoundingClientRect = rect(i * 88, 44)
+    })
+    screen.getAllByTestId('row').forEach((el, i) => { el.getBoundingClientRect = rect(i * 88 + 44, 44) })
+    const dragTo = (title, from, to) => {
+      const handle = screen.getByRole('button', { name: `Reorder ${title}` })
+      fireEvent.pointerDown(handle, { isPrimary: true, button: 0, pointerId: 1, clientY: from })
+      fireEvent.pointerMove(handle, { clientY: to })
+      fireEvent.pointerUp(handle, { clientY: to })
+    }
+    // Both to the middle of Tomorrow's header.
+    dragTo('In later', 242, 110)
+    expect(onMoveAcross).toHaveBeenLastCalledWith(expect.objectContaining({ fromId: 'later', toId: 'tomorrow' }))
+    dragTo('In today', 66, 110)
+    expect(onMoveAcross).toHaveBeenLastCalledWith(expect.objectContaining({ fromId: 'today', toId: 'tomorrow' }))
+  })
+})
+
+describe('a refresh while a row is held', () => {
+  const tie = (x, y) => x.priority === y.priority
+  const HIGH = [{ id: 'a', title: 'Alpha', priority: 'high', position: 1 }, { id: 'b', title: 'Beta', priority: 'high', position: 2 }]
+  const GAMMA = { id: 'c', title: 'Gamma', priority: 'low', position: 3 }
+  const DELTA = { id: 'd', title: 'Delta', priority: 'low', position: 4 }
+
+  const list = (tasks, onReorder) => (
+    <ReorderScope enabled tie={tie} groups={[{ id: 'g', label: 'Group', tasks }]} onReorder={onReorder}>
+      <section data-reorder-group="g">
+        <ReorderableRows groupId="g" tasks={tasks} enabled>
+          {(task, reorder, rowClass) => (
+            <div key={task.id} data-testid="row" data-task-id={task.id} className={`row${rowClass}`}>
+              <ReorderHandle task={task} reorder={reorder} />
+            </div>
+          )}
+        </ReorderableRows>
+      </section>
+    </ReorderScope>
+  )
+  function holdGamma(tasks) {
+    const onReorder = vi.fn()
+    const { rerender } = render(list(tasks, onReorder))
+    layRows()
+    const handle = screen.getByRole('button', { name: 'Reorder Gamma' })
+    fireEvent.pointerDown(handle, { isPrimary: true, button: 0, pointerId: 1, clientY: 110 })
+    fireEvent.pointerMove(handle, { clientY: 120 })
+    expect(document.querySelector('.reorder-ghost')).not.toBeNull()
+    return { handle, onReorder, refresh: (next) => rerender(list(next, onReorder)) }
+  }
+
+  test('that takes the rows above it away leaves the drag and the list working', () => {
+    const { handle, onReorder, refresh } = holdGamma([...HIGH, GAMMA])
+    refresh([GAMMA])
+    fireEvent.pointerMove(handle, { clientY: 130 })
+    expect(screen.getAllByTestId('row').map((el) => el.className)).toEqual(['row is-dragging'])
+    fireEvent.pointerUp(handle, { clientY: 130 })
+    expect(onReorder).not.toHaveBeenCalled()
+    expect(document.querySelector('.reorder-ghost')).toBeNull()
+    expect(screen.getAllByTestId('row').map((el) => el.className)).toEqual(['row'])
+  })
+
+  test('that changes the rows it ties with is what the drop goes by', () => {
+    const { handle, onReorder, refresh } = holdGamma([...HIGH, GAMMA])
+    refresh([GAMMA, DELTA])
+    layRows()
+    fireEvent.pointerMove(handle, { clientY: 400 })
+    fireEvent.pointerUp(handle, { clientY: 400 })
+    expect(onReorder).toHaveBeenCalledWith({ updates: [{ id: 'c', position: 5 }], order: ['d', 'c'], index: 1 })
+  })
+
+  test('that takes the held row itself ends the drag', async () => {
+    const { refresh } = holdGamma([...HIGH, GAMMA])
+    refresh(HIGH)
+    await waitFor(() => expect(document.querySelector('.reorder-ghost')).toBeNull())
+    expect(document.body.classList.contains('is-reordering')).toBe(false)
+    expect(slides()).toEqual(['', ''])
   })
 })

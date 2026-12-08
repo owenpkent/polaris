@@ -49,7 +49,7 @@ function readLayout(root) {
     }
   }
   for (const el of root.querySelectorAll('[data-reorder-group]')) {
-    const group = { id: el.getAttribute('data-reorder-group'), header: null, rows: [] }
+    const group = { id: el.getAttribute('data-reorder-group'), bottom: el.getBoundingClientRect().bottom + window.scrollY, header: null, rows: [] }
     groups.push(group)
     collect(el, group)
   }
@@ -74,16 +74,20 @@ function readLayout(root) {
 // A press that never moves past the threshold is a click, which the handle turns into its menu;
 // `wasDrag()` tells it which one just ended.
 //
-// `startDrag` may name the row's run (`{ start, end }`, reorder.tieRun): inside its own group the
-// slot stays within it, since a sort other than the manual one puts the row back anywhere else.
+// `runOf(groupId, taskId)` is the row's run (`{ start, end }`, reorder.tieRun): inside its own group
+// the slot stays within it, since a sort other than the manual one puts the row back anywhere else.
+// It is asked each time, since a refresh can change the rows around a held one.
 // With `whole` (such a sort), a row over another group drops on the group as a whole: `drag.whole`
-// is set, the slot is 0, and the group's header shows the drop instead of a place between rows.
-export function useReorderDrag({ enabled, crossGroup = false, whole = false, isClosed = null, onRelease }) {
+// is set, the slot is 0, and the group's header shows the drop instead of a place between rows. Its
+// headers stay where they are, so the group is the one under the pointer, not the copy's edge.
+export function useReorderDrag({ enabled, crossGroup = false, whole = false, isClosed = null, runOf = null, onRelease }) {
   const containerRef = useRef(null)
   const [drag, setDrag] = useState(null)
   const lastWasDrag = useRef(false)
   const session = useRef(null) // { sync, abort } while a row is pressed or held
   const landing = useRef(null) // ends the glide of the last row released
+  const runOfRef = useRef(runOf)
+  runOfRef.current = runOf
 
   // What is drawn under a held row can change: the empty groups show as drop targets, a refresh
   // adds a task. The drag reads the list again before it is painted.
@@ -95,7 +99,7 @@ export function useReorderDrag({ enabled, crossGroup = false, whole = false, isC
     landing.current?.()
   }, [])
 
-  const startDrag = useCallback((e, task, group, run = null) => {
+  const startDrag = useCallback((e, task, group) => {
     if (!enabled || !e.isPrimary || (e.pointerType === 'mouse' && e.button !== 0)) return
     const handle = e.currentTarget
     const pointerId = e.pointerId
@@ -171,11 +175,18 @@ export function useReorderDrag({ enabled, crossGroup = false, whole = false, isC
       const top = origin.top + y - startY
       ghost.style.transform = `translate3d(0, ${y - startY}px, 0)`
       const open = layout.groups.filter((g) => g.id === group || (crossGroup && !isClosed?.(g.id)))
-      const hit = dropTargetAt(open, { groupId: group, id: held.id }, top + window.scrollY, held.height)
-      const own = hit.groupId === group
-      const slot = own && run ? Math.max(run.start, Math.min(run.end, hit.slot)) : own || !whole ? hit.slot : 0
+      const over = whole ? (open.find((g) => y + window.scrollY < g.bottom) ?? open[open.length - 1]).id : null
       const last = target
-      target = { groupId: hit.groupId, slot, whole: whole && !own }
+      if (over !== null && over !== group) target = { groupId: over, slot: 0, whole: true }
+      else {
+        const within = whole ? open.filter((g) => g.id === group) : open
+        const hit = dropTargetAt(within, { groupId: group, id: held.id }, top + window.scrollY, held.height)
+        const run = hit.groupId === group ? runOfRef.current?.(group, task.id) : null
+        // Never past the rows there are, whatever the run says.
+        const count = layout.groups.find((g) => g.id === hit.groupId).rows.length
+        const slot = run ? Math.min(count, Math.max(run.start, Math.min(run.end, hit.slot))) : hit.slot
+        target = { groupId: hit.groupId, slot, whole: false }
+      }
       if (moved || last?.groupId !== target.groupId || last?.slot !== target.slot) place()
       if (last?.groupId !== target.groupId || last?.whole !== target.whole) {
         setDrag({ id: task.id, group, target: target.groupId, whole: target.whole })
@@ -187,7 +198,12 @@ export function useReorderDrag({ enabled, crossGroup = false, whole = false, isC
     const sync = () => {
       if (!active) return
       const before = held.top
-      if (!read()) return
+      // The held task has gone, or is in another group now: there is nothing left to move. Not from
+      // here, part way through drawing the list.
+      if (!read()) {
+        queueMicrotask(() => { if (active) stop() })
+        return
+      }
       const moved = held.top - before
       if (Math.abs(moved) >= 1) window.scrollBy(0, moved)
       update(true)
