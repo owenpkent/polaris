@@ -983,8 +983,7 @@ kbd { color: var(--t1); }
    subtask row under its parent (.is-nested) has no handle: its name cell spans both columns
    (TaskRow.jsx), so its third cell is the first column and keeps its line. */
 .mytasks-reorderable .mytasks-colhead > :nth-child(3),
-.mytasks-reorderable .mytasks-row:not(.is-nested) > :nth-child(3),
-.reorder-ghost:not(.is-nested) > :nth-child(3) { border-left: none; padding-left: 0; }
+.mytasks-reorderable .mytasks-row:not(.is-nested) > :nth-child(3) { border-left: none; padding-left: 0; }
 /* That would put a subtask's check straight under its parent's, so under the manual sort the name
    cell of a subtask, and of the Add subtask row, starts --nest-indent further right. */
 .mytasks-reorderable { --nest-indent: 24px; }
@@ -996,12 +995,26 @@ kbd { color: var(--t1); }
 .reorder-handle { color: var(--t3); cursor: grab; touch-action: none; height: var(--row); }
 .reorder-handle:hover:not(:disabled), .reorder-handle:focus-visible { color: var(--t1); }
 body.is-reordering, body.is-reordering .reorder-handle { cursor: grabbing; user-select: none; }
-/* The held row lifts out (useReorderDrag.js): a copy of it (.reorder-ghost), raised one step with
-   a pop shadow and a blue edge, follows the pointer; the row itself stays behind, faded, as the
-   gap it came from; and the rows part where it would land, opening a space its height
-   (--drag-gap, set on the body for the drag) with a dashed outline in it. */
+/* The held row lifts out (useReorderDrag.js): a copy of it (.reorder-ghost) with a pop shadow and a
+   blue edge follows the pointer. The row itself is the empty place it would land in, a dashed
+   outline the height of the row and the subtasks under it (--drag-gap, set on the body for the
+   drag), and the rows it passes slide out of its way (data-reorder-shift), by transforms alone. */
 .mytasks-row { position: relative; }
-.mytasks-row.is-dragging { opacity: 0.35; }
+.mytasks-row.is-dragging { background: transparent; }
+.mytasks-row.is-dragging > *, [data-reorder-held] > * { opacity: 0 !important; }
+.mytasks-row.is-dragging::before {
+  content: '';
+  position: absolute;
+  top: 4px;
+  left: 0;
+  right: 0;
+  height: calc(var(--drag-gap, 100%) - 8px);
+  border: 2px dashed var(--blue);
+  border-radius: var(--radius-sm);
+  background: var(--blue-soft);
+  pointer-events: none;
+}
+[data-reorder-shift] { transition: transform 0.15s cubic-bezier(0.2, 0, 0, 1); }
 .reorder-ghost {
   position: fixed;
   z-index: 1000;
@@ -1010,38 +1023,16 @@ body.is-reordering, body.is-reordering .reorder-handle { cursor: grabbing; user-
   background: var(--bg3);
   border-radius: var(--radius-sm);
   box-shadow: var(--shadow-pop), inset 3px 0 0 var(--blue);
-  transform: scale(1.015);
-  transform-origin: left center;
   cursor: grabbing;
+  will-change: transform;
 }
 .reorder-ghost * { cursor: grabbing; }
-body.is-reordering .mytasks-row { transition: margin 0.12s ease-out, background 0.12s; }
-.mytasks-row.is-drop-before { margin-top: var(--drag-gap, 0px); }
-.mytasks-row.is-drop-after { margin-bottom: var(--drag-gap, 0px); }
-.mytasks-row.is-drop-before::before,
-.mytasks-row.is-drop-after::after {
-  content: '';
-  position: absolute;
-  left: 0;
-  right: 0;
-  height: max(2px, calc(var(--drag-gap, 0px) - 8px));
-  border: 2px dashed var(--blue);
-  border-radius: var(--radius-sm);
-  background: var(--blue-soft);
-  pointer-events: none;
-  z-index: 2;
-}
-.mytasks-row.is-drop-before::before { top: calc(4px - var(--drag-gap, 0px)); }
-.mytasks-row.is-drop-after::after { bottom: calc(4px - var(--drag-gap, 0px)); }
-@media (prefers-reduced-motion: reduce) {
-  body.is-reordering .mytasks-row { transition: none; }
-}
+/* The page scrolls itself to keep the held row still (useReorderDrag.js); the browser's own
+   correction on top would move it twice. */
+body.is-reordering { overflow-anchor: none; }
 /* The row's focus ring is drawn inside its edge, so the last cell keeps its content clear of it. */
 .mytasks-row > :last-child { padding-right: 4px; }
 .mytasks-section + .mytasks-section { padding-top: var(--section-gap); }
-/* Holds the gap a held row opens under a group's last row, so the group's bottom edge moves with
-   it and useReorderDrag.js can read the layout back as it was before the gap. */
-[data-reorder-group] { display: flow-root; }
 .mytasks-section-header {
   display: flex;
   flex-wrap: wrap;

@@ -117,7 +117,7 @@ test.describe('shots', { tag: ['@visual'] }, () => {
     await shot(page, testInfo, 'mytasks', 'manual')
   })
 
-  // A row held: its copy follows the pointer, it stays behind faded, and the rows part where it
+  // A row held: its copy follows the pointer, and the rows it passes slide out of the way of where it
   // would land.
   test('mytasks: holding a row', async ({ page, request }, testInfo) => {
     const title = await createTask(request, testInfo, 'held row')
