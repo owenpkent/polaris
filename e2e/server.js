@@ -21,7 +21,7 @@ const CC = join(ROOT, 'command-center')
 // The first worker's port; worker n listens on BASE_PORT + n. CC_UI_PORT moves the whole block,
 // so two clones can run at once on one machine.
 export const BASE_PORT = Number(process.env.CC_UI_PORT) || 8791
-export const TOKEN = 'ui-test-token'
+export const TOKEN = 'ui-test-token-ui-test-token-ui-test-token'
 
 // Wait for the server to be gone before removing its folder: on Windows a file the process still
 // holds (the database) makes the removal fail with EPERM. That must not fail a run whose tests all

@@ -331,7 +331,7 @@ The updater's environment. It must see the same `CC_*` variables the daemon runs
 | CC_BACKUP_DIR | data/backups | Where backups go. Another machine or disk is the point |
 | CC_BACKUP_KEEP | 14 | How many dated copies to keep |
 | CC_SECRETS_DIR | %APPDATA%\polaris\secrets on Windows (%APPDATA%\constellation\secrets when only that exists), the database's folder elsewhere | Where the secret store lives |
-| CC_API_TOKEN, CC_MCP_TOKEN, CC_MCP_READONLY_TOKEN | generated | Bearer token overrides |
+| CC_API_TOKEN, CC_MCP_TOKEN, CC_MCP_READONLY_TOKEN | generated | Bearer token overrides; each must be at least 32 characters, or the server refuses to start |
 | CC_CORS_ORIGINS | http://localhost:5173,http://127.0.0.1:5173 | Comma-separated dashboard origins allowed to call the API |
 | CC_TAILSCALE_LOGIN | unset | Your Tailscale login. A dashboard opened through `tailscale serve` on this machine then needs no token (docs/tailscale-identity.md). Never applies to MCP |
 | CC_DASHBOARD_DIR | repo root's dist/ | Built dashboard directory served at / |

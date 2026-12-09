@@ -29,9 +29,9 @@ Environment variables:
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `CC_API_TOKEN` | (generated) | Bearer token for `/api/*`. If unset, a 32-byte random base64url token is created at `<dirname(dbPath)>/api-token` on first run and reused after that. |
-| `CC_MCP_TOKEN` | (generated) | Bearer token for the full `/mcp` (read + write tools). Generated at `<dirname(dbPath)>/mcp-token` if unset. |
-| `CC_MCP_READONLY_TOKEN` | (generated) | Bearer token for `/mcp/readonly` only. Generated at `<dirname(dbPath)>/mcp-readonly-token` if unset. |
+| `CC_API_TOKEN` | (generated) | Bearer token for `/api/*`. Must be at least 32 characters if set. If unset, a 32-byte random base64url token is created at `<dirname(dbPath)>/api-token` on first run and reused after that. |
+| `CC_MCP_TOKEN` | (generated) | Bearer token for the full `/mcp` (read + write tools). Must be at least 32 characters if set. Generated at `<dirname(dbPath)>/mcp-token` if unset. |
+| `CC_MCP_READONLY_TOKEN` | (generated) | Bearer token for `/mcp/readonly` only. Must be at least 32 characters if set. Generated at `<dirname(dbPath)>/mcp-readonly-token` if unset. |
 | `CC_CORS_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173` | Comma-separated list of origins allowed to receive CORS headers (including preflight). The Android app (mobile/) runs the dashboard at `https://localhost`, so a server it connects to needs that origin here. An origin set here is also the only one, besides the server's own, that may write over Tailscale identity. |
 | `CC_TAILSCALE_LOGIN` | (unset) | Your Tailscale login (email). When set, a request on `/api/*` that arrives from `tailscale serve` on this machine carrying that login in `Tailscale-User-Login` is the owner without the api token. Never applies to `/mcp` or `/mcp/readonly`. See [Tailscale identity](#tailscale-identity). |
 | `CC_DASHBOARD_DIR` | `<repo root>/dist` | Built dashboard directory served at `/` (see [Dashboard](#dashboard)). |
