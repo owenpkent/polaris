@@ -25,12 +25,26 @@ const MAX_BODY_BYTES = 1024 * 1024;
 const CORS_METHODS = 'GET, POST, PATCH, DELETE, OPTIONS';
 const CORS_HEADERS = 'Authorization, Content-Type';
 
+/**
+ * Constant-time check of a presented secret against the expected one. The presented bytes are
+ * copied into a zeroed buffer of the expected length (cut off or padded) and that is what
+ * timingSafeEqual sees, so a guess of the wrong length costs the same comparison as one of the
+ * right length. The lengths are compared too: a longer guess that starts with the secret, or one
+ * that is the secret minus trailing zero bytes, is still refused.
+ */
+export function safeTokenEqual(provided: Buffer, expected: Buffer): boolean {
+  const padded = Buffer.alloc(expected.length);
+  provided.copy(padded, 0, 0, expected.length);
+  const sameBytes = timingSafeEqual(padded, expected);
+  const sameLength = provided.length === expected.length;
+  return sameBytes && sameLength;
+}
+
 function isAuthorized(req: IncomingMessage, tokenBuf: Buffer): boolean {
   const header = req.headers.authorization;
   if (!header || !header.startsWith('Bearer ')) return false;
   const provided = Buffer.from(header.slice('Bearer '.length), 'utf8');
-  if (provided.length !== tokenBuf.length) return false;
-  return timingSafeEqual(provided, tokenBuf);
+  return safeTokenEqual(provided, tokenBuf);
 }
 
 /** Sets CORS headers when Origin is in the allow-list. Returns whether it was allowed. */

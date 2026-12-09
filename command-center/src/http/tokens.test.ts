@@ -4,6 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { TEST_TOKENS, fakeApp, withServer } from './test-support.ts';
+import { safeTokenEqual } from './server.ts';
 
 // Accept: application/json (no text/event-stream) so a GET that does pass auth on /mcp or
 // /mcp/readonly gets a quick 406 from the MCP layer instead of opening a long-lived SSE stream.
@@ -69,4 +70,20 @@ test('an agent holding only the mcp token cannot enable a rule through REST', as
     assert.equal(res.status, 401);
     assert.equal(app.store.getRule(rule.id)?.enabled, false);
   });
+});
+
+// Results only. A test cannot observe that the comparison takes the same time whatever the length
+// of the guess; that follows from the function's shape (see its comment in server.ts).
+test('safeTokenEqual compares equal, different, different-length, and empty buffers', () => {
+  assert.equal(safeTokenEqual(Buffer.from('same-token-value'), Buffer.from('same-token-value')), true);
+  assert.equal(safeTokenEqual(Buffer.from('same-token-value'), Buffer.from('same-token-valuf')), false);
+  assert.equal(safeTokenEqual(Buffer.from('short'), Buffer.from('short-but-longer')), false);
+  assert.equal(safeTokenEqual(Buffer.from('short-but-longer'), Buffer.from('short')), false);
+  // The presented value is padded with zero bytes to the expected length before the comparison,
+  // so a secret that ends in zero bytes must not be matched by the same value without them.
+  assert.equal(safeTokenEqual(Buffer.from('zero'), Buffer.from('zero\0\0')), false);
+  assert.equal(safeTokenEqual(Buffer.from('zero\0\0'), Buffer.from('zero')), false);
+  assert.equal(safeTokenEqual(Buffer.alloc(0), Buffer.from('x')), false);
+  assert.equal(safeTokenEqual(Buffer.from('x'), Buffer.alloc(0)), false);
+  assert.equal(safeTokenEqual(Buffer.alloc(0), Buffer.alloc(0)), true);
 });
