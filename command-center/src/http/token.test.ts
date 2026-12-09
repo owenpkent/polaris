@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { MIN_ENV_TOKEN_LENGTH, resolveTokens } from './token.ts';
+import { MIN_ENV_TOKEN_LENGTH, resolveServerTokens, resolveTokens } from './token.ts';
 
 // Obviously fake env tokens, each at least MIN_ENV_TOKEN_LENGTH characters.
 const ENV_API = 'fake-api-env-token-'.repeat(2);
@@ -145,13 +145,13 @@ test('two calls return the same token and a pre-existing file is read, not repla
   });
 });
 
-test('an env token shorter than the minimum throws, naming the variable and the minimum but not the value', () => {
+test('a server refuses an env token shorter than the minimum, naming the variable and the minimum but not the value', () => {
   withTempDir((dir) => {
     const dbPath = join(dir, 'db.sqlite');
     const secret = 'short-secret-value';
     for (const name of ['CC_API_TOKEN', 'CC_MCP_TOKEN', 'CC_MCP_READONLY_TOKEN']) {
       assert.throws(
-        () => resolveTokens(dbPath, { [name]: secret }),
+        () => resolveServerTokens(dbPath, { [name]: secret }),
         (e: Error) => {
           assert.ok(e.message.includes(name));
           assert.ok(e.message.includes(String(MIN_ENV_TOKEN_LENGTH)));
@@ -163,18 +163,46 @@ test('an env token shorter than the minimum throws, naming the variable and the 
   });
 });
 
-test('an env token of exactly the minimum length is accepted, and one character fewer is not', () => {
+test('a server accepts an env token of exactly the minimum length, and refuses one character fewer', () => {
   withTempDir((dir) => {
     const dbPath = join(dir, 'db.sqlite');
     const exact = 'a'.repeat(MIN_ENV_TOKEN_LENGTH);
-    assert.equal(resolveTokens(dbPath, { CC_API_TOKEN: exact }).api, exact);
-    assert.throws(() => resolveTokens(dbPath, { CC_API_TOKEN: exact.slice(1) }), /CC_API_TOKEN/);
+    assert.equal(resolveServerTokens(dbPath, { CC_API_TOKEN: exact }).api, exact);
+    assert.throws(() => resolveServerTokens(dbPath, { CC_API_TOKEN: exact.slice(1) }), /CC_API_TOKEN/);
   });
 });
 
-test('the minimum does not apply to the generated file path, and generated tokens meet it', () => {
+test('whitespace at either end of an env token does not count toward the minimum', () => {
   withTempDir((dir) => {
-    const tokens = resolveTokens(join(dir, 'db.sqlite'), {});
-    assert.ok(tokens.api.length >= MIN_ENV_TOKEN_LENGTH);
+    const dbPath = join(dir, 'db.sqlite');
+    const short = 'a'.repeat(MIN_ENV_TOKEN_LENGTH - 2);
+    assert.throws(() => resolveServerTokens(dbPath, { CC_API_TOKEN: `${short}\r\n` }), /CC_API_TOKEN/);
+    assert.throws(() => resolveServerTokens(dbPath, { CC_MCP_TOKEN: `  ${short}  ` }), /CC_MCP_TOKEN/);
+    assert.throws(() => resolveServerTokens(dbPath, { CC_API_TOKEN: ' '.repeat(MIN_ENV_TOKEN_LENGTH) }), /CC_API_TOKEN/);
+  });
+});
+
+test('a server with no env tokens gets the generated ones, which meet the minimum', () => {
+  withTempDir((dir) => {
+    const dbPath = join(dir, 'db.sqlite');
+    const tokens = resolveServerTokens(dbPath, {});
+    assert.deepEqual(tokens, resolveTokens(dbPath, {}));
+    for (const token of [tokens.api, tokens.mcp, tokens.mcpReadonly]) assert.ok(token.length >= MIN_ENV_TOKEN_LENGTH);
+  });
+});
+
+test('an empty env token is unset to a server too, so the generated token is used', () => {
+  withTempDir((dir) => {
+    const dbPath = join(dir, 'db.sqlite');
+    assert.equal(resolveServerTokens(dbPath, { CC_API_TOKEN: '' }).api, resolveTokens(dbPath, {}).api);
+  });
+});
+
+test('a client reads a short env token without refusing it: only a server enforces the minimum', () => {
+  // The updater presents the api token to a daemon it has just restarted. If the token is too
+  // short the daemon has already refused to start and said why; a second refusal in the updater
+  // would surface in the middle of an update or a rollback.
+  withTempDir((dir) => {
+    assert.equal(resolveTokens(join(dir, 'db.sqlite'), { CC_API_TOKEN: 'short' }).api, 'short');
   });
 });

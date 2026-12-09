@@ -7,18 +7,13 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { ApiTokens } from './types.ts';
 
-/** Shortest token accepted from an environment variable. Generated file tokens are 43 characters. */
+/** Shortest token a server accepts from an environment variable. Generated file tokens are 43 characters. */
 export const MIN_ENV_TOKEN_LENGTH = 32;
 
-function resolveOneToken(dir: string, envName: string, envValue: string | undefined, filename: string): string {
-  if (envValue) {
-    if (envValue.length < MIN_ENV_TOKEN_LENGTH) {
-      throw new Error(
-        `${envName} must be at least ${MIN_ENV_TOKEN_LENGTH} characters long. Unset ${envName} to use the generated token, or set a longer random value.`,
-      );
-    }
-    return envValue;
-  }
+const ENV_TOKEN_NAMES = ['CC_API_TOKEN', 'CC_MCP_TOKEN', 'CC_MCP_READONLY_TOKEN'] as const;
+
+function resolveOneToken(dir: string, envValue: string | undefined, filename: string): string {
+  if (envValue) return envValue;
   const file = join(dir, filename);
   const readExisting = (): string => {
     try {
@@ -50,8 +45,29 @@ function resolveOneToken(dir: string, envName: string, envValue: string | undefi
 export function resolveTokens(dbPath: string, env: NodeJS.ProcessEnv = process.env): ApiTokens {
   const dir = dirname(dbPath);
   return {
-    api: resolveOneToken(dir, 'CC_API_TOKEN', env.CC_API_TOKEN, 'api-token'),
-    mcp: resolveOneToken(dir, 'CC_MCP_TOKEN', env.CC_MCP_TOKEN, 'mcp-token'),
-    mcpReadonly: resolveOneToken(dir, 'CC_MCP_READONLY_TOKEN', env.CC_MCP_READONLY_TOKEN, 'mcp-readonly-token'),
+    api: resolveOneToken(dir, env.CC_API_TOKEN, 'api-token'),
+    mcp: resolveOneToken(dir, env.CC_MCP_TOKEN, 'mcp-token'),
+    mcpReadonly: resolveOneToken(dir, env.CC_MCP_READONLY_TOKEN, 'mcp-readonly-token'),
   };
+}
+
+/**
+ * The tokens for a process that is about to serve them: the daemon and `cc serve`. An env token
+ * with fewer than MIN_ENV_TOKEN_LENGTH characters, not counting whitespace at either end, is
+ * refused here, before anything listens. The message names the variable and never the value.
+ *
+ * A process that only presents a token (the updater's health check) calls resolveTokens, which
+ * reads whatever is configured. Refusing there would add nothing: the server has already refused
+ * to start, and says why.
+ */
+export function resolveServerTokens(dbPath: string, env: NodeJS.ProcessEnv = process.env): ApiTokens {
+  for (const name of ENV_TOKEN_NAMES) {
+    const value = env[name];
+    if (value && value.trim().length < MIN_ENV_TOKEN_LENGTH) {
+      throw new Error(
+        `${name} must be at least ${MIN_ENV_TOKEN_LENGTH} characters long. Unset ${name} to use the generated token, or set a longer random value.`,
+      );
+    }
+  }
+  return resolveTokens(dbPath, env);
 }

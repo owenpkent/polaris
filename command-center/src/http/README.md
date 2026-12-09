@@ -282,7 +282,7 @@ configured at all.
 - `mcp.ts` -- mounts `createMcpServer` on Streamable HTTP in stateless mode.
 - `body.ts`, `errors.ts` -- body reading (1 MB cap, JSON only) and the `{ error: { code, message } }` envelope.
 - `types.ts` -- `ApiTokens` (`{ api, mcp, mcpReadonly }`) and `HttpServerOptions` (`tokens: ApiTokens`, ...).
-- `token.ts` -- `resolveTokens(dbPath, env)`: `CC_API_TOKEN` / `CC_MCP_TOKEN` / `CC_MCP_READONLY_TOKEN`, or three persisted generated tokens.
+- `token.ts` -- `resolveTokens(dbPath, env)`: `CC_API_TOKEN` / `CC_MCP_TOKEN` / `CC_MCP_READONLY_TOKEN`, or three persisted generated tokens. `resolveServerTokens(dbPath, env)` is the same for a process about to serve them (the daemon, `cc serve`): it first refuses an env token shorter than 32 characters.
 - `tailscale.ts` -- `isTailscaleOwner(req, login)` and `tailscaleLoginFromEnv(env)`: the owner's Tailscale sign-in through `tailscale serve` as an alternative to the api token on `/api/*` (see [Tailscale identity](#tailscale-identity)).
 - `commands.ts` -- the `serve` CLI command, and `startHttp(app, opts)`, also used by the daemon (`src/daemon/daemon.ts`).
 - `test-support.ts` -- shared test helpers (not a test file itself), including `TEST_TOKENS`.

@@ -4,7 +4,7 @@
 // another; the webhook route authenticates itself via HMAC instead. See src/http/README.md for
 // the endpoint table.
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import { createHash, timingSafeEqual } from 'node:crypto';
+import { timingSafeEqual } from 'node:crypto';
 import type { App } from '../app.ts';
 import { createWebhookHandler } from '../ingest/github/webhook.ts';
 import { readJsonBody } from './body.ts';
@@ -25,11 +25,19 @@ const MAX_BODY_BYTES = 1024 * 1024;
 const CORS_METHODS = 'GET, POST, PATCH, DELETE, OPTIONS';
 const CORS_HEADERS = 'Authorization, Content-Type';
 
-/** Constant-time equality for secrets of any length: compares fixed-length SHA-256 digests, so the length is not leaked. */
-export function safeTokenEqual(a: Buffer, b: Buffer): boolean {
-  const da = createHash('sha256').update(a).digest();
-  const db = createHash('sha256').update(b).digest();
-  return timingSafeEqual(da, db);
+/**
+ * Constant-time check of a presented secret against the expected one. The presented bytes are
+ * copied into a zeroed buffer of the expected length (cut off or padded) and that is what
+ * timingSafeEqual sees, so a guess of the wrong length costs the same comparison as one of the
+ * right length. The lengths are compared too: a longer guess that starts with the secret, or one
+ * that is the secret minus trailing zero bytes, is still refused.
+ */
+export function safeTokenEqual(provided: Buffer, expected: Buffer): boolean {
+  const padded = Buffer.alloc(expected.length);
+  provided.copy(padded, 0, 0, expected.length);
+  const sameBytes = timingSafeEqual(padded, expected);
+  const sameLength = provided.length === expected.length;
+  return sameBytes && sameLength;
 }
 
 function isAuthorized(req: IncomingMessage, tokenBuf: Buffer): boolean {
