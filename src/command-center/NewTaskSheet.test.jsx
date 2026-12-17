@@ -66,7 +66,7 @@ describe('NewTaskSheet', () => {
     expect(line.getAttribute('title')).toBe('https://example.com/post/1?x=2')
     fireEvent.click(screen.getByRole('button', { name: 'Create' }))
     await waitFor(() => expect(onCreate).toHaveBeenCalledWith({
-      title: 'Great read', dueAt: null, notes: 'worth a look', sourceUrl: 'https://example.com/post/1?x=2',
+      title: 'Great read', dueAt: getDueBounds().today, notes: 'worth a look', sourceUrl: 'https://example.com/post/1?x=2',
     }))
   })
 
@@ -79,13 +79,23 @@ describe('NewTaskSheet', () => {
     expect('sourceUrl' in onCreate.mock.calls[0][0]).toBe(false)
   })
 
-  test('Enter in the title submits, and No date is the default', async () => {
+  test('Enter in the title submits, and Today is the default', async () => {
     const { onCreate } = renderSheet()
     const title = screen.getByRole('textbox', { name: 'New task name' })
     fireEvent.change(title, { target: { value: 'Quick one' } })
-    expect(screen.getByRole('button', { name: 'No date' }).getAttribute('aria-pressed')).toBe('true')
+    expect(screen.getByRole('button', { name: 'Today' }).getAttribute('aria-pressed')).toBe('true')
+    expect(screen.getByRole('button', { name: 'No date' }).getAttribute('aria-pressed')).toBe('false')
     fireEvent.submit(title.closest('form'))
-    await waitFor(() => expect(onCreate).toHaveBeenCalledWith({ title: 'Quick one', dueAt: null }))
+    await waitFor(() => expect(onCreate).toHaveBeenCalledWith({ title: 'Quick one', dueAt: getDueBounds().today }))
+  })
+
+  test('No date is one tap from the default, and is what is sent', async () => {
+    const { onCreate } = renderSheet()
+    fireEvent.change(screen.getByRole('textbox', { name: 'New task name' }), { target: { value: 'Some day' } })
+    fireEvent.click(screen.getByRole('button', { name: 'No date' }))
+    expect(screen.getByRole('button', { name: 'Today' }).getAttribute('aria-pressed')).toBe('false')
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }))
+    await waitFor(() => expect(onCreate).toHaveBeenCalledWith({ title: 'Some day', dueAt: null }))
   })
 
   test('Pick a date opens the calendar, and a day picked there is shown and unpresses the chips', () => {
@@ -355,7 +365,7 @@ describe('NewTaskSheet', () => {
       reopen(utils)
       expect(screen.getByRole('textbox', { name: 'New task name' }).value).toBe('')
       expect(screen.getByRole('textbox', { name: 'Notes' }).value).toBe('')
-      expect(screen.getByRole('button', { name: 'No date' }).getAttribute('aria-pressed')).toBe('true')
+      expect(screen.getByRole('button', { name: 'Today' }).getAttribute('aria-pressed')).toBe('true')
     })
 
     test('Create clears it', async () => {
@@ -376,7 +386,7 @@ describe('NewTaskSheet', () => {
       utils.rerender(<NewTaskSheet open onClose={utils.onClose} onCreate={utils.onCreate} projects={PROJECTS} initial={share} seed={1} />)
       expect(screen.getByRole('textbox', { name: 'New task name' }).value).toBe('Great read')
       expect(screen.getByRole('textbox', { name: 'Notes' }).value).toBe('worth a look')
-      expect(screen.getByRole('button', { name: 'No date' }).getAttribute('aria-pressed')).toBe('true')
+      expect(screen.getByRole('button', { name: 'Today' }).getAttribute('aria-pressed')).toBe('true')
     })
 
     // Review on #166: a share arriving while the date step is open must not take the old draft's
@@ -391,13 +401,13 @@ describe('NewTaskSheet', () => {
       const share = { title: 'Great read', notes: 'worth a look', sourceUrl: 'https://example.com/a' }
       utils.rerender(<NewTaskSheet open onClose={utils.onClose} onCreate={utils.onCreate} projects={PROJECTS} initial={share} seed={1} />)
       expect(screen.getByRole('textbox', { name: 'New task name' }).value).toBe('Great read')
-      expect(screen.getByRole('button', { name: 'No date' }).getAttribute('aria-pressed')).toBe('true')
+      expect(screen.getByRole('button', { name: 'Today' }).getAttribute('aria-pressed')).toBe('true')
       fireEvent.click(screen.getByRole('button', { name: 'Create' }))
       await waitFor(() => expect(utils.onCreate).toHaveBeenCalledTimes(1))
       const payload = utils.onCreate.mock.calls[0][0]
       expect(payload.title).toBe('Great read')
       expect(payload.sourceUrl).toBe('https://example.com/a')
-      expect(payload.dueAt ?? null).toBeNull()
+      expect(payload.dueAt).toBe(getDueBounds().today)
       expect(payload.recurrence ?? null).toBeNull()
     })
 
@@ -482,7 +492,7 @@ describe('NewTaskSheet', () => {
 // The title box grows with its text so a long title is seen whole while it is typed (CONTRIBUTING.md,
 // "Nothing is cut off"), and Enter goes on to the due date, where Enter again keeps the one picked.
 describe('NewTaskSheet title box', () => {
-  test('is a textarea, and Enter goes on to the due date, then the day, Done, and Create add the task', async () => {
+  test('is a textarea, and Enter goes on to the due date, where today is already picked, so picking it again keeps it and Create adds the task', async () => {
     const { onCreate } = renderSheet()
     const title = screen.getByRole('textbox', { name: 'New task name' })
     expect(title.tagName).toBe('TEXTAREA')
@@ -490,8 +500,10 @@ describe('NewTaskSheet title box', () => {
     fireEvent.keyDown(title, { key: 'Enter' })
     expect(screen.getByRole('heading', { name: 'When is it due?' })).toBeTruthy()
     expect(document.activeElement.dataset.date).toBe(getDueBounds().today)
+    // A second pick of the selected day is Done (AddDuePanel.jsx), and a new draft starts on today.
     fireEvent.click(document.activeElement)
-    fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+    expect(screen.queryByRole('heading', { name: 'When is it due?' })).toBeNull()
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Create' }))
     fireEvent.click(screen.getByRole('button', { name: 'Create' }))
     await waitFor(() => expect(onCreate).toHaveBeenCalled())
     expect(onCreate.mock.calls[0][0].dueAt).toBe(getDueBounds().today)

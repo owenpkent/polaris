@@ -466,7 +466,7 @@ test.describe('My tasks', { tag: ['@flow'] }, () => {
     expect(new URL(page.url()).searchParams.has('task')).toBe(false)
   })
 
-  test('on a phone, a task created with the default No date, or a date in Later, is shown', async ({ page }, testInfo) => {
+  test('on a phone, a new task is due today by default, and one with No date or a date in Later is shown', async ({ page }, testInfo) => {
     test.skip(!isPhone(testInfo), 'phone layout only')
     // Both groups start collapsed (DEFAULT_COLLAPSED in MyTasksTab.jsx): the new task's group
     // opens, or a good save looks like a failed one.
@@ -474,9 +474,18 @@ test.describe('My tasks', { tag: ['@flow'] }, () => {
     await expect(page.getByRole('button', { name: 'Expand Later' })).toBeVisible()
     const sheet = page.getByRole('dialog', { name: 'New task' })
 
-    const noDate = `UI test default date ${testInfo.project.name}`
+    const today = `UI test default date ${testInfo.project.name}`
+    await page.getByRole('button', { name: 'New task' }).click()
+    await sheet.getByRole('textbox', { name: 'New task name' }).fill(today)
+    await expect(sheet.getByRole('button', { name: 'Today', exact: true })).toHaveAttribute('aria-pressed', 'true')
+    await sheet.getByRole('button', { name: 'Create' }).click()
+    await expect(sheet).toHaveCount(0)
+    await expect(page.getByRole('button', { name: `Change due date for ${today}` })).toHaveText('Today')
+
+    const noDate = `UI test no date ${testInfo.project.name}`
     await page.getByRole('button', { name: 'New task' }).click()
     await sheet.getByRole('textbox', { name: 'New task name' }).fill(noDate)
+    await sheet.getByRole('button', { name: 'No date', exact: true }).click()
     await sheet.getByRole('button', { name: 'Create' }).click()
     await expect(sheet).toHaveCount(0)
     await expect(row(page, noDate)).toBeVisible()

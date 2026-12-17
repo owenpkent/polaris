@@ -398,9 +398,9 @@ export default function MyTasksTab({ share = null, onShareConsumed, focusTaskId 
 
   // The sheet closes itself once this resolves, and only if it is still the opening that sent
   // the request (NewTaskSheet.jsx), so a slow create never closes a newer draft.
-  // The sheet's default is no due date, and that group starts collapsed (Later too), so the
-  // new task's group is expanded before the list reloads, and the row is scrolled to once it is
-  // there: a task saved out of sight looks like a task not saved.
+  // The sheet starts on today, but the owner can pick No date or a later one, and those groups
+  // start collapsed, so the new task's group is expanded before the list reloads, and the row is
+  // scrolled to once it is there: a task saved out of sight looks like a task not saved.
   const [revealTaskId, setRevealTaskId] = useState(null)
   const submitSheet = useCallback(async (fields) => {
     const position = endPositionFor({ dueAt: null, projectId: null, priority: 'none', ...fields })

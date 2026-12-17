@@ -95,7 +95,7 @@ Both cases are keyed off `isNativeApp()` in src/command-center/nativeApp.js, whi
 
 ## Share sheet
 
-Sharing text or a link from another app to Polaris opens the new-task sheet prefilled, for the owner to confirm or edit before it is saved. A second share while the sheet is open starts the draft again from the newer share. A share is the owner's own action, like pasting, so the task is created as the owner's trusted text: nothing goes to the inbox, and only `sourceUrl` carries the link.
+Sharing text or a link from another app to Polaris opens the new-task sheet prefilled, for the owner to confirm or edit before it is saved. Like any new draft in the sheet it is due today until the owner picks another date or No date. A second share while the sheet is open starts the draft again from the newer share. A share is the owner's own action, like pasting, so the task is created as the owner's trusted text: nothing goes to the inbox, and only `sourceUrl` carries the link.
 
 How it travels: `AndroidManifest.xml` accepts `SEND` intents for `text/*`. `MainActivity.rewriteShare` reads the text and subject as `CharSequence` extras (styled text has no `String` form) and turns them into an `ACTION_VIEW` intent for `polaris://share?share-title=...&share-text=...`, which the Capacitor App plugin raises to the page as `appUrlOpen` (kept until the page listens, so a cold start works). `subscribeNativeShares` in src/command-center/nativeApp.js reads the same `share-*` parameters that the web app manifest's `share_target` uses, so the installed web app and the Android app share one intake (src/command-center/shareIntake.js).
 

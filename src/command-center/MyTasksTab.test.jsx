@@ -75,7 +75,7 @@ describe('MyTasksTab share', () => {
     expect(screen.getByText('Link: example.com/p')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Create' }))
     await waitFor(() => expect(api.createTask).toHaveBeenCalledWith({
-      title: 'Great read', dueAt: null, notes: SHARE.text, sourceUrl: 'https://example.com/p',
+      title: 'Great read', dueAt: getDueBounds().today, notes: SHARE.text, sourceUrl: 'https://example.com/p',
     }))
     await waitFor(() => expect(onShareConsumed).toHaveBeenCalled())
     expect(screen.queryByRole('dialog', { name: 'New task' })).toBeNull()
@@ -140,7 +140,7 @@ describe('MyTasksTab new task sheet', () => {
     expect(screen.getByRole('combobox', { name: 'Project' }).value).toBe('p1')
   })
 
-  test('a task created with the sheet\'s default No date is shown: its collapsed group opens', async () => {
+  test('a task created in the sheet with No date is shown: its collapsed group opens', async () => {
     // No due date and Later start collapsed. A task saved into a closed group is invisible,
     // which reads as a failed save, so the group is expanded before the list reloads.
     stubMatchMedia(390)
@@ -153,7 +153,9 @@ describe('MyTasksTab new task sheet', () => {
       render(<MyTasksTab />)
       await openSheetWithDraft(made.title)
       expect(screen.queryByRole('button', { name: 'Collapse No due date' })).toBeNull()
+      fireEvent.click(screen.getByRole('button', { name: 'No date' }))
       fireEvent.click(screen.getByRole('button', { name: 'Create' }))
+      await waitFor(() => expect(api.createTask).toHaveBeenCalledWith(expect.objectContaining({ dueAt: null })))
 
       await waitFor(() => expect(screen.getByRole('button', { name: `Open ${made.title}` })).toBeTruthy())
       expect(screen.getByRole('button', { name: 'Collapse No due date' })).toBeTruthy()
