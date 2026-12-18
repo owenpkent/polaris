@@ -22,7 +22,16 @@ const URL_TITLE =
 const WORDY = 'Call the insurance company about the wheelchair van lift repair claim and ask whether the second quote counts'
 
 // Content, focus rings, and the lines between rows, in one list so a failure shows them all.
+// The check focuses and photographs every control on the page, and a worker's database keeps the
+// tasks its earlier tests made, so late in a CI part a whole page of My tasks takes more than the
+// 30 seconds a test has: whichever test checked last in a part timed out (three different tests on
+// #251, as added tests moved where the parts are cut). So a test that checks a whole page gets the
+// time test.slow() gives, whichever test it is. Never shortened, and not multiplied when a test
+// checks twice or is marked slow already.
+const WHOLE_PAGE_CHECK_MS = 90000
 async function expectNothingCutOff(page) {
+  const info = test.info()
+  if (info.timeout < WHOLE_PAGE_CHECK_MS) info.setTimeout(WHOLE_PAGE_CHECK_MS)
   expect([...(await clippedContent(page)), ...(await danglingLines(page)), ...(await hiddenFocusRings(page))]).toEqual([])
 }
 
