@@ -6,6 +6,7 @@ import AddDuePanel, { nextMondayIso } from './AddDuePanel'
 import { clearNewTaskDraft, readNewTaskDraft, writeNewTaskDraft } from './newTaskDraft'
 import { RepeatPicker } from './RepeatBuilder'
 import { followDate } from './recurrenceRules'
+import { isTextEntry } from '../keyboard'
 
 const FOCUSABLE = 'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled)'
 
@@ -15,6 +16,15 @@ function dateLabel(iso) {
   const day = d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })
   const time = dueTimeOnly(iso)
   return time ? `${day}, ${formatTime(time)}` : day
+}
+
+// The browser counts a field behind the stuck foot as visible, so focusing one does not scroll it
+// out. This does, clear of the foot by its scroll margin (--sheet-foot). Only a field that is typed
+// in: a button or a picker that moved under a finger would lose the press. jsdom has no scrollIntoView.
+function showClearOfFoot(e) {
+  const foot = e.currentTarget.querySelector('.sheet-foot')
+  if (!foot || !isTextEntry(e.target) || typeof e.target.scrollIntoView !== 'function') return
+  if (e.target.getBoundingClientRect().bottom > foot.getBoundingClientRect().top) e.target.scrollIntoView({ block: 'nearest' })
 }
 
 // A link shown as host and path; the full address is in the line's title.
@@ -303,6 +313,7 @@ export default function NewTaskSheet({ open, onClose, onCreate, projects = [], o
         aria-label="New task"
         className={step === 'date' ? 'sheet sheet-cal' : 'sheet sheet-has-foot'}
         onSubmit={submit}
+        onFocus={showClearOfFoot}
       >
         {step === 'date' ? (
           <>

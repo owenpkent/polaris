@@ -2383,7 +2383,9 @@ body.is-reordering { overflow-anchor: none; }
      its place at the header's corner. */
   html[data-keyboard='open'] .task-panel,
   html[data-keyboard='open'] .chat-panel { top: var(--safe-top); }
-  html[data-keyboard='open'] .task-panel { scroll-padding-top: 8px; }
+  /* The room at the bottom is for the focused field's ring. With none, the WebView's own scroll to
+     a field cut off by the keyboard stops a pixel short, and the field's bottom edge stays hidden. */
+  html[data-keyboard='open'] .task-panel { scroll-padding-top: 8px; scroll-padding-bottom: 8px; }
   html[data-keyboard='open'] .task-panel-header { position: relative; }
   /* A sheet may use all the height under the status bar, and gives back some of its top room. */
   html[data-keyboard='open'] .sheet,
@@ -2980,6 +2982,11 @@ body.is-reordering { overflow-anchor: none; }
   .sheet-has-foot > :not(.sheet-foot) :is(input, textarea, select, button) { scroll-margin-bottom: var(--sheet-foot, calc(80px + env(safe-area-inset-bottom))); }
   /* With the keyboard up there is no navigation bar under the sheet, so the foot is tighter. */
   html[data-keyboard='open'] .sheet-foot { padding-bottom: 12px; }
+  /* A long refusal stays while the owner goes back to fix a field, so it may take only what is left
+     of a short screen once the tallest field shows whole: 80px of notes and its ring (4px each
+     side), and the rest of the foot (79px: line, padding, gap, and a 44px button), 8px spare. It
+     keeps a line and a half whatever is left, and scrolls inside its box as before. */
+  html[data-keyboard='open'] .sheet-foot .sheet-error { max-height: min(40vh, max(32px, calc(100vh - var(--safe-top) - 175px))); }
   html[data-keyboard='open'] .sheet-has-foot > :not(.sheet-foot) :is(input, textarea, select, button) { scroll-margin-bottom: var(--sheet-foot, 72px); }
 }
 

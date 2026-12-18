@@ -191,7 +191,7 @@ waiting for a frame, because scrollIntoView makes the browser apply the new styl
 the owner has scrolled wholly out of sight (Notes still focused while they read later subtasks) is
 left where it is, so putting the keyboard away never drags them back up.
 
-A refusal in the New task sheet's foot that is taller than 40vh scrolls inside its own box. While it
+A refusal in the New task sheet's foot that is taller than 40vh scrolls inside its own box. With the keyboard open on a short screen the box is lower still, so that the notes field can always show whole between the status bar and the foot. While it
 overflows it takes `tabindex="0"` (and an inside focus ring), so a keyboard can reach and scroll to
 its last lines even in a browser that does not make scrollers focusable.
 

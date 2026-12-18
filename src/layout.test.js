@@ -284,6 +284,8 @@ describe('the keyboard-open layout on a phone', () => {
     expect(declared('.task-panel', 'top')).toBe('var(--safe-top)')
     expect(declared('.task-panel-header', 'position')).toBe('relative')
     expect(px(declared('.task-panel', 'scroll-padding-top') || '')).toBeLessThan(72)
+    // Room for a ring under a field brought up from behind the keyboard.
+    expect(px(declared('.task-panel', 'scroll-padding-bottom') || '')).toBeGreaterThanOrEqual(4)
   })
 
   it('a sheet may use the full height under the status bar, and its actions stay in reach', () => {

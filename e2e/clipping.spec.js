@@ -1359,6 +1359,38 @@ test.describe('a refused New task keeps its reason in sight', { tag: ['@a11y', '
     expect(ring.offset, 'the ring of the focused refusal is outside its scrolling box').toBeLessThan(0)
     await closeKeyboard(page)
   })
+
+  // The refusal stays while the owner goes back to correct a field. On a short screen with a status
+  // bar, at 40vh it left 73px for a notes box that is never under 80px.
+  test('with a long refusal, a short screen, and a status bar, the notes box still shows whole above the foot', async ({ page }, testInfo) => {
+    test.skip(!isPhone(testInfo), 'the sheet is a phone layout')
+    await refuseCreates(page)
+    await openView(page)
+    await page.evaluate(() => document.documentElement.style.setProperty('--safe-top', '40px'))
+    await page.getByRole('button', { name: 'New task' }).click()
+    const sheet = page.getByRole('dialog', { name: 'New task' })
+    const title = sheet.getByRole('textbox', { name: 'New task name' })
+    await title.fill('Book the van service')
+    await title.focus()
+    await openKeyboard(page, { height: 320 })
+    await sheet.getByRole('button', { name: 'Create', exact: true }).dispatchEvent('click')
+    const alert = sheet.getByRole('alert')
+    await expect(alert).toBeVisible()
+    const notes = sheet.getByRole('textbox', { name: 'Notes' })
+    await notes.focus()
+    await expect.poll(async () => {
+      const box = await notes.boundingBox()
+      const edges = await alert.evaluate((el) => {
+        const foot = el.parentElement.getBoundingClientRect()
+        return { top: Math.max(40, el.closest('[role="dialog"]').getBoundingClientRect().top), foot: foot.top }
+      })
+      // The foot's own top, not Create's: the refusal is part of the foot and covers just as well.
+      return { above: box.y >= edges.top - 0.5, below: box.y + box.height <= edges.foot + 0.5 }
+    }, { message: 'the notes box is cut off' }).toEqual({ above: true, below: true })
+    // What is left for the refusal is still enough to read it in.
+    expect((await alert.boundingBox()).height).toBeGreaterThanOrEqual(32)
+    await closeKeyboard(page)
+  })
 })
 
 // With the keyboard up the task panel's header does not stick, so a one-line field can sit right
@@ -1391,6 +1423,30 @@ test.describe('putting the keyboard away keeps the focused field clear of the he
       const head = await header.boundingBox()
       return box.y - (head.y + head.height)
     }, { message: 'the Notes box is still under the header' }).toBeGreaterThanOrEqual(-0.5)
+  })
+
+  // Seen in the Android app: the scroll that brings a field up from under the keyboard stopped with
+  // the field's bottom edge, and its ring, still behind it.
+  test('a field brought up from under the keyboard shows whole, its ring included', async ({ page, request }, testInfo) => {
+    test.skip(!isPhone(testInfo), 'the keyboard layout is for a phone')
+    const title = await createTask(request, testInfo, 'keyboard bottom edge')
+    await openView(page)
+    await openTask(page, title)
+    const panel = page.getByRole('dialog', { name: 'Task details' })
+    const notes = panel.getByRole('textbox', { name: 'Notes' })
+    await notes.focus()
+    await openKeyboard(page)
+    const gap = await notes.evaluate((el) => {
+      const view = el.closest('[role="dialog"]')
+      // Half of the field under the edge, then the scroll src/keyboard.js makes.
+      view.scrollTop += el.getBoundingClientRect().top + el.offsetHeight / 2 - window.innerHeight
+      const cut = el.getBoundingClientRect().bottom - window.innerHeight
+      el.scrollIntoView({ block: 'nearest' })
+      return { cut, left: window.innerHeight - el.getBoundingClientRect().bottom }
+    })
+    expect(gap.cut, 'the field was not cut off to begin with').toBeGreaterThan(5)
+    expect(gap.left, 'no room for the ring under the field').toBeGreaterThanOrEqual(4)
+    await closeKeyboard(page)
   })
 
   // Notes keeps focus while the owner scrolls down to read later subtasks; Back then puts the
