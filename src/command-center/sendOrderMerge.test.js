@@ -72,11 +72,12 @@ describe('queue order against the real merge', () => {
     expect(store.taskHistory(task.id).filter((e) => e.kind === 'task.sync_conflict')).toHaveLength(0)
   })
 
-  // Four saves, two of them hanging, with a flush between: A at +1s (hangs), B at +3s (queued),
-  // C at +12s (hangs), D at +14s (queued), and a request that reaches the server at +4s, +24s and
-  // +28s. D is the last thing the owner typed, and must be what the task ends on. A flush that
-  // gave up waiting for C and sent D ahead of it left the task on C.
-  test('staggered saves across two flushes: the task ends on the last one, D', async () => {
+  // Four saves, two of them hanging, with a request that reaches the server in between: A at +1s
+  // (hangs), B at +3s (queued), the request at +4s, C at +12s (hangs), D at +14s (queued). D is the
+  // last thing the owner typed, and must be what the task ends on. The flush the request starts
+  // waits for A, then for C, which started while it waited; one that gave up on C and sent D
+  // ahead of it left the task on C.
+  test('staggered saves around a flush: the task ends on the last one, D', async () => {
     const store = openStore(':memory:')
     const task = store.createTask({ title: 'Original' })
     const client = createApiClient('http://x', 'tok')
@@ -113,21 +114,18 @@ describe('queue order against the real merge', () => {
     await at(3, 1)
     await save('B')
     await at(4, 3)
-    await client.getEvents()
-    expect(batches).toEqual([]) // B is behind A, which is still out
+    const probe = client.getEvents()
     await at(12, 4)
     const c = save('C')
     await at(14, 12)
     await save('D')
     await at(24, 14) // A ran out of time at +16s and is queued, in its place
     await a
-    await client.getEvents()
-    expect(batches).toEqual([['A', 'B']]) // D is behind C, which is still out
-    expect(store.requireTask(task.id).title).toBe('B')
+    expect(batches).toEqual([]) // D is behind C, which is still out, so nothing has gone
     await at(28, 24) // C ran out of time at +27s
     await c
-    await client.getEvents()
-    expect(batches).toEqual([['A', 'B'], ['C', 'D']])
+    await probe
+    expect(batches).toEqual([['A', 'B', 'C', 'D']])
 
     expect(store.requireTask(task.id).title).toBe('D')
     expect(store.taskHistory(task.id).filter((e) => e.kind === 'task.sync_conflict')).toHaveLength(0)

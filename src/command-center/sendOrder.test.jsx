@@ -1,8 +1,8 @@
 import { describe, test, expect, vi, beforeEach, afterEach } from 'vitest'
 import { MY_TASKS_QUERY, REQUEST_TIMEOUT_MS, abortReads, createApiClient } from './api'
 import { cacheGet, memoryBackend, setCacheBackend } from './offlineCache'
-import { resetOfflineStatus } from './offlineStatus'
-import { flushOutbox, setOutboxBackend } from './outbox'
+import { getOfflineState, resetOfflineStatus } from './offlineStatus'
+import { SENDS_OUT_WAIT_MS, discardOutbox, flushOutbox, queueOfflineWrite, setOutboxBackend } from './outbox'
 import { resetServerClock } from './serverClock'
 
 const TASK = { id: 't_aaaaaaaaaa', title: 'Original', status: 'open', priority: 'none', updatedAt: '2026-09-21T08:00:00.000Z' }
@@ -92,7 +92,7 @@ describe('the order writes are queued in', () => {
     expect(Date.parse(ops[0].at)).toBeLessThan(Date.parse(ops[1].at))
   })
 
-  test('a flush asked for while the first write is still out sends nothing and does not wait, and the next one sends A and B in order', async () => {
+  test('a flush asked for while the first write is still out sends nothing until it settles, then A and B in order', async () => {
     const client = createApiClient('http://x', 'tok')
     await seed(client)
     vi.useFakeTimers()
@@ -103,14 +103,14 @@ describe('the order writes are queued in', () => {
     await vi.advanceTimersByTimeAsync(5000)
     await client.updateTask(TASK.id, { title: 'B' })
     // B is queued behind A, which is still out and holds its place.
-    // The flush comes straight back with B left in the queue: no request is held for A.
-    await flushOutbox('http://x', 'tok')
+    const flushed = flushOutbox('http://x', 'tok')
+    await vi.advanceTimersByTimeAsync(5000)
     expect(posted).toHaveLength(0)
     expect(global.fetch.mock.calls.filter(([url]) => String(url).includes('/api/events'))).toHaveLength(0)
 
     await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS)
     await first
-    await flushOutbox('http://x', 'tok')
+    await flushed
     expect(posted).toHaveLength(1)
     expect(posted[0].ops.map((o) => o.body.title)).toEqual(['A', 'B'])
   })
@@ -182,10 +182,10 @@ describe('the order writes are queued in', () => {
     expect(Date.parse(posted[0].ops[0].at)).toBeLessThan(Date.parse(posted[0].ops[1].at))
   })
 
-  // Two writes are out with a third queued behind them. The first is answered and flushes, which
-  // sends nothing while the second still holds its place. The second is answered and flushes in
-  // its turn: its own place must not hold that flush back, or its send would never end.
-  test('a write that is answered does not hold back its own flush', async () => {
+  // Two writes are out with a third queued behind them. The first is answered and starts the
+  // flush, which waits for the second. When the second is answered it waits for that same flush,
+  // so the flush has to be let go by the answer, not by the send being over.
+  test('a flush waiting for a write is let go when that write is answered', async () => {
     const client = createApiClient('http://x', 'tok')
     await seed(client)
     vi.useFakeTimers()
@@ -215,7 +215,7 @@ describe('the order writes are queued in', () => {
     await client.updateTask(TASK.id, { title: 'B' })
     answers[0]()
     await vi.advanceTimersByTimeAsync(100)
-    expect(posted).toHaveLength(0) // B is behind the second write, which is still out
+    expect(posted).toHaveLength(0) // the flush is waiting for the second write
     answers[1]()
     await vi.advanceTimersByTimeAsync(100)
     expect(posted).toHaveLength(1)
@@ -257,5 +257,154 @@ describe('the order writes are queued in', () => {
     expect(await titles()).toEqual(['B', 'B'])
     // What only the earlier edit touched is kept.
     expect((await client.getTask(TASK.id)).task.notes).toBe('from A')
+  })
+
+  // An edit to one task hangs, a new task is made offline behind it, and the route comes back for
+  // two seconds. Nothing may reload the list from the server while the new task is still only
+  // here: the server's list does not have it, and would replace the copy that does.
+  test('a task made offline stays in the list through a brief reconnect while an earlier write is still out', async () => {
+    const client = createApiClient('http://x', 'tok')
+    await seed(client)
+    const listUrl = global.fetch.mock.calls[0][0]
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(START))
+    let up = false
+    const posted = []
+    const listReads = []
+    global.fetch = vi.fn((url, init) => {
+      if (init?.method === 'PATCH') {
+        return new Promise((resolve, reject) => {
+          init.signal.addEventListener('abort', () => reject(new DOMException('The operation was aborted.', 'AbortError')), { once: true })
+        })
+      }
+      if (!up) return Promise.reject(new TypeError('Failed to fetch'))
+      if (url === 'http://x/api/outbox') {
+        posted.push(JSON.parse(init.body))
+        return Promise.resolve(jsonResponse(200, { results: [] }))
+      }
+      if (url === listUrl) {
+        listReads.push(url)
+        return Promise.resolve(jsonResponse(200, { tasks: [TASK], total: 1 }))
+      }
+      return Promise.resolve(jsonResponse(200, { events: [], headId: 1, now: new Date().toISOString() }))
+    })
+    const listed = async () => (await cacheGet(listUrl)).data.tasks.map((t) => t.title)
+
+    const edit = client.updateTask(TASK.id, { priority: 'high' })
+    await vi.advanceTimersByTimeAsync(3000)
+    await client.createTask({ title: 'Made offline' })
+    expect(await listed()).toContain('Made offline')
+
+    up = true
+    await vi.advanceTimersByTimeAsync(1000)
+    let probed = false
+    const probe = client.getEvents().then(() => { probed = true })
+    await vi.advanceTimersByTimeAsync(1000)
+    // The route is back and the probe was answered, but it is held with the flush, so the app does
+    // not yet count as online and no view reloads: nothing was sent past the edit that is still
+    // out, and the list was not read from the server.
+    expect(probed).toBe(false)
+    expect(getOfflineState().offline).toBe(true)
+    expect(posted).toHaveLength(0)
+    expect(listReads).toHaveLength(0)
+    expect(await listed()).toContain('Made offline')
+
+    up = false
+    await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS)
+    await edit
+    await probe
+    expect(await listed()).toContain('Made offline')
+    expect((await client.listTasks(MY_TASKS_QUERY)).tasks.map((t) => t.title)).toContain('Made offline')
+    expect(getOfflineState().pending).toBe(2)
+  })
+
+  // One edit too big to send, a write that is answered late, and a small edit queued behind that
+  // write. The refusal of the big one is reported only once the small one has been sent, so
+  // Discard, which drops what is left, cannot take an edit that was never tried.
+  test('an edit held behind a write that is still out is sent before a refusal is reported, so Discard does not take it', async () => {
+    const client = createApiClient('http://x', 'tok')
+    await seed(client)
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(START))
+    await queueOfflineWrite({ baseUrl: 'http://x', kind: 'update_task', taskId: TASK.id, body: { notes: 'n'.repeat(925000) } })
+    let answerLate
+    const posted = []
+    global.fetch = vi.fn((url, init) => {
+      if (init?.method === 'PATCH') {
+        const body = JSON.parse(init.body)
+        if (body.title) return Promise.reject(new TypeError('Failed to fetch'))
+        return new Promise((resolve) => { answerLate = () => resolve(jsonResponse(200, { task: { ...TASK, ...body } })) })
+      }
+      if (url === 'http://x/api/outbox') {
+        const sent = JSON.parse(init.body)
+        posted.push(sent)
+        return Promise.resolve(jsonResponse(200, { results: sent.ops.map((o) => ({ opId: o.opId, taskId: o.taskId, status: 'applied', conflicts: [] })) }))
+      }
+      return Promise.resolve(jsonResponse(200, { events: [], headId: 1, now: new Date().toISOString() }))
+    })
+
+    const late = client.updateTask(TASK.id, { priority: 'high' })
+    await vi.advanceTimersByTimeAsync(1000)
+    await client.updateTask(TASK.id, { title: 'B' })
+    const probe = client.getEvents()
+    await vi.advanceTimersByTimeAsync(1000)
+    // Nothing is reported while the small edit is still held.
+    expect(posted).toHaveLength(0)
+    expect(getOfflineState().lastSync?.failed).toBeFalsy()
+
+    answerLate()
+    await vi.advanceTimersByTimeAsync(100)
+    await Promise.all([late, probe])
+    expect(posted.flatMap((sent) => sent.ops.map((o) => o.body.title))).toEqual(['B'])
+    expect(getOfflineState()).toMatchObject({ pending: 1, lastSync: { failed: true, status: 413, count: 1 } })
+    await discardOutbox('http://x')
+    expect(getOfflineState().pending).toBe(0)
+    expect(posted).toHaveLength(1)
+  })
+
+  // Hanging writes that overlap for longer than a flush waits: when the wait runs out with a write
+  // still out and others behind it, nothing is sent, and nothing is reported.
+  test('a flush whose wait runs out sends nothing', async () => {
+    const client = createApiClient('http://x', 'tok')
+    await seed(client)
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(START))
+    const posted = []
+    global.fetch = vi.fn((url, init) => {
+      if (init?.method === 'PATCH') {
+        if (JSON.parse(init.body).title.startsWith('queued')) return Promise.reject(new TypeError('Failed to fetch'))
+        return new Promise((resolve, reject) => {
+          init.signal.addEventListener('abort', () => reject(new DOMException('The operation was aborted.', 'AbortError')), { once: true })
+        })
+      }
+      if (url === 'http://x/api/outbox') {
+        const sent = JSON.parse(init.body)
+        posted.push(sent)
+        return Promise.resolve(jsonResponse(200, { results: sent.ops.map((o) => ({ opId: o.opId, taskId: o.taskId, status: 'applied', conflicts: [] })) }))
+      }
+      return Promise.resolve(jsonResponse(200, { events: [], headId: 1, now: new Date().toISOString() }))
+    })
+
+    // A new pair every 10 s: one that hangs for its 15 s, and one queued behind it a second
+    // later, so there is always a write out with another behind it.
+    const hanging = []
+    let flushed
+    for (let i = 0; i * 10000 <= SENDS_OUT_WAIT_MS; i += 1) {
+      hanging.push(client.updateTask(TASK.id, { title: `hangs ${i}` }))
+      await vi.advanceTimersByTimeAsync(1000)
+      await client.updateTask(TASK.id, { title: `queued ${i}` })
+      if (i === 0) flushed = flushOutbox('http://x', 'tok')
+      await vi.advanceTimersByTimeAsync(9000)
+    }
+    // The wait has run out, with the last pair's hanging write still out.
+    expect(await flushed).toBe(true)
+    expect(posted).toHaveLength(0)
+    expect(getOfflineState().lastSync?.failed).toBeFalsy()
+
+    await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS)
+    await Promise.all(hanging)
+    await flushOutbox('http://x', 'tok')
+    const sent = posted.flatMap((batch) => batch.ops.map((o) => o.body.title))
+    expect(sent).toEqual(hanging.flatMap((_, i) => [`hangs ${i}`, `queued ${i}`]))
   })
 })
