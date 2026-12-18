@@ -411,3 +411,19 @@ test('createInOrder: a batch task moved under an existing parent goes after the 
   assert.deepEqual(all.filter((t) => t.parentId === parent.id).map((t) => t.title), ['one', 'two', 'kid', 'kid2']);
   assert.deepEqual(all.filter((t) => !t.parentId).map((t) => t.title), ['a', 'b', 'parent']);
 });
+
+// A device that holds a task's updatedAt has seen everything up to it. An event stamped a moment
+// later would read as a change made since (core/outbox.ts), though it is the same one.
+test('a change to a task and its event carry the same time', () => {
+  const s = fresh();
+  const p = s.upsertProject({ slug: 'p', name: 'P' });
+  const t = s.createTask({ title: 'a' });
+  const same = (kind: string, updatedAt: string) => {
+    const event = s.taskHistory(t.id).filter((e) => e.kind === kind).sort((a, b) => a.id - b.id).at(-1);
+    assert.equal(event?.at, updatedAt, kind);
+  };
+  same('task.updated', s.updateTask(t.id, { title: 'b' }).updatedAt);
+  same('task.moved', s.moveTask(t.id, { projectId: p.id }).updatedAt);
+  same('task.completed', s.completeTask(t.id).task.updatedAt);
+  same('task.reopened', s.reopenTask(t.id).updatedAt);
+});

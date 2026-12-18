@@ -309,10 +309,12 @@ export class Store {
 
   // ---------------------------------------------------------------- events
 
-  private emit(kind: EventKind, taskId: string | null, who: ActorInput, payload: Record<string, Json> = {}): void {
+  // `at` is for a change to a task: its event carries the same time as the task's updatedAt, so a
+  // device that has seen that version is never told the change came after it (core/outbox.ts).
+  private emit(kind: EventKind, taskId: string | null, who: ActorInput, payload: Record<string, Json> = {}, at: string = this.now()): void {
     const { actor, name } = normalizeActorInput(who);
     this.db.run('INSERT INTO events (at, kind, task_id, actor, actor_name, payload) VALUES (?, ?, ?, ?, ?, ?)',
-      [this.now(), kind, taskId, actor, name, JSON.stringify(payload)]);
+      [at, kind, taskId, actor, name, JSON.stringify(payload)]);
   }
 
   recordEvent(kind: EventKind, taskId: string | null, actor: ActorInput, payload: Record<string, Json> = {}): void {
@@ -697,9 +699,10 @@ export class Store {
       // position is one order across every project and section, so a task re-filed elsewhere
       // keeps its number and its place in the list.
       sets.push('updated_at = ?');
-      params.push(this.now(), id);
+      const now = this.now();
+      params.push(now, id);
       this.db.run(`UPDATE tasks SET ${sets.join(', ')} WHERE id = ?`, params);
-      this.emit('task.updated', id, actor, { changes });
+      this.emit('task.updated', id, actor, { changes }, now);
       return this.requireTask(id);
     });
   }
@@ -728,7 +731,7 @@ export class Store {
       if (before.status === 'done') return { task: before, next: null };
       const now = this.now();
       this.db.run(`UPDATE tasks SET status = 'done', completed_at = ?, updated_at = ? WHERE id = ?`, [now, now, id]);
-      this.emit('task.completed', id, actor, { previousStatus: before.status });
+      this.emit('task.completed', id, actor, { previousStatus: before.status }, now);
       let next: Task | null = null;
       if (before.recurrence && this.nextOccurrence) {
         const from = before.dueAt ?? this.today();
@@ -806,8 +809,9 @@ export class Store {
     return this.db.transaction(() => {
       const before = this.requireTask(id);
       if (before.status !== 'done' && before.status !== 'dropped') return before;
-      this.db.run(`UPDATE tasks SET status = 'open', completed_at = NULL, updated_at = ? WHERE id = ?`, [this.now(), id]);
-      this.emit('task.reopened', id, actor, { previousStatus: before.status });
+      const now = this.now();
+      this.db.run(`UPDATE tasks SET status = 'open', completed_at = NULL, updated_at = ? WHERE id = ?`, [now, id]);
+      this.emit('task.reopened', id, actor, { previousStatus: before.status }, now);
       return this.requireTask(id);
     });
   }
@@ -832,12 +836,13 @@ export class Store {
       const position = to.position ?? before.position;
       if (!Number.isFinite(position)) throw new ValidationError('position must be a number');
       if (projectId === before.projectId && sectionId === before.sectionId && parentId === before.parentId && position === before.position) return before;
+      const now = this.now();
       this.db.run('UPDATE tasks SET project_id = ?, section_id = ?, parent_id = ?, position = ?, updated_at = ? WHERE id = ?',
-        [projectId, sectionId, parentId, position, this.now(), id]);
+        [projectId, sectionId, parentId, position, now, id]);
       this.emit('task.moved', id, actor, {
         from: { projectId: before.projectId, sectionId: before.sectionId, parentId: before.parentId, position: before.position },
         to: { projectId, sectionId, parentId, position },
-      });
+      }, now);
       return this.requireTask(id);
     });
   }

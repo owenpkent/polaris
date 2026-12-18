@@ -4,7 +4,7 @@
 
 import { cacheGet, cachePut } from './offlineCache'
 import { getOfflineState, markOffline, markOnline } from './offlineStatus'
-import { LOCAL_ORIGIN, beginSend, captureBase, connectionOrigin, deviceId, endSend, flushOutbox, holdsTaskData, markArrived, newOpId, newTaskId, nextCachedPosition, queueOfflineWrite } from './outbox'
+import { LOCAL_ORIGIN, beginSend, captureBase, connectionOrigin, deviceId, endSend, flushOutbox, holdsTaskData, markArrived, newOpId, newTaskId, nextCachedPosition, noteAnswered, pendingEdits, queueOfflineWrite, showPendingOver } from './outbox'
 import { noteServerTime } from './serverClock'
 import { isNativeApp } from './nativeApp'
 import { notifyTaskChanges } from './taskChanges'
@@ -137,7 +137,9 @@ async function request(baseUrl, token, path, options = {}) {
 // sendOnce has settled, which is after any queueing has finished: a send that is queued behind
 // another has to be in the queue before the one in front of it counts as done.
 async function send(baseUrl, token, path, options = {}) {
-  const ticket = (options.method || 'GET') !== 'GET' && options.offline && !options.local ? beginSend() : null
+  const ticket = (options.method || 'GET') !== 'GET' && options.offline && !options.local
+    ? beginSend({ origin: connectionOrigin(baseUrl), taskId: options.offline.taskId })
+    : null
   try {
     return await sendOnce(ticket, baseUrl, token, path, options)
   } finally {
@@ -160,17 +162,17 @@ async function sendOnce(ticket, baseUrl, token, path, { method = 'GET', body, qu
     ? captureBase(trimmedBase, offline.taskId)
     : null
   const queueNow = async () => {
-    let base
+    let seen
     if (capture) {
       // A copy that does not answer must not hold the write: fall back to working it out at queue time.
       let timer
-      base = await Promise.race([capture, new Promise((resolve) => { timer = setTimeout(resolve, 2000) })])
+      seen = await Promise.race([capture, new Promise((resolve) => { timer = setTimeout(resolve, 2000) })])
       clearTimeout(timer)
     }
     return queueOfflineWrite(
       { ...offline, baseUrl: trimmedBase, myTasksUrl: buildUrl(baseUrl, '/api/tasks', MY_TASKS_QUERY) },
       startedAt,
-      { base, ticket },
+      { seen, ticket },
     )
   }
 
@@ -235,12 +237,27 @@ async function sendOnce(ticket, baseUrl, token, path, { method = 'GET', body, qu
   // a connection that has just dropped an answer is not asked to carry the queue as well.
   const savedUnheard = bodyLost && response.ok && Boolean(offline)
   const queuedUnheard = savedUnheard ? await queueNow() : undefined
+  // `text` was read above, inside the deadline.
+  let data = null
+  if (text && !bodyLost) {
+    try {
+      data = JSON.parse(text)
+    } catch {
+      data = null
+    }
+  }
+  // A later edit to the same task may be queued behind this write. It was made after it, so it is
+  // told the version this write left, before anything can send it.
+  if (response.ok && offline && data?.task) await noteAnswered(ticket, offline, data.task)
   // This write has its answer, so a flush must not wait for it (it may be the one flushing).
   markArrived(ticket)
   let unsent = false
+  let waiting = []
+  const showsTasks = cacheable && response.ok && holdsTaskData(data)
   if (replay && !savedUnheard) {
     const { offline: wasOffline, pending, lastSync } = getOfflineState()
     if (wasOffline || (pending > 0 && !lastSync?.failed)) {
+      if (showsTasks) waiting = await pendingEdits(trimmedBase)
       await flushOutbox(trimmedBase, token)
       // Edits that are still waiting to be sent (the route dropped again, or the flush was put
       // off) and will be tried again. Ones the server refused are the owner's to deal with, and
@@ -251,13 +268,24 @@ async function sendOnce(ticket, baseUrl, token, path, { method = 'GET', body, qu
   }
   markOnline()
   // This answer was read before the flush, so it is the server's state without those edits, and
-  // the copy is what shows them (a task made offline, a new title). Storing the answer would wipe
-  // them from every view until they are sent, so the copy answers instead, as it does offline.
-  // Only for what the queue can have changed, which is tasks: anything else (the backup status,
-  // the projects) is the server's to say, and its fresh answer is used and stored as always.
-  if (unsent && cacheable && response.ok && !bodyLost) {
-    const cached = await cacheGet(url)
-    if (cached && holdsTaskData(cached.data)) return fromCopy(path, query, cached.data)
+  // storing it as it is would wipe them from every view until they are sent (a task made offline,
+  // a new title). So they are shown over it, and only they: a save to another task that the server
+  // has taken shows at once. The edits are those waiting before the flush too, since the answer is
+  // from before any part of it was applied. Only for what the queue can have changed, which is
+  // tasks: anything else (the backup status, the projects) is the server's fresh answer as always.
+  if (unsent && showsTasks) {
+    const edits = new Map(waiting)
+    const copy = (await cacheGet(url))?.data ?? null
+    let shown = data
+    // An edit queued while this is being stored would be missing from it, so look again after.
+    for (let round = 0; round < 3; round += 1) {
+      const known = edits.size
+      for (const [key, op] of await pendingEdits(trimmedBase)) edits.set(key, op)
+      if (round > 0 && edits.size === known) break
+      shown = showPendingOver(data, copy, [...edits].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+      await cachePut(url, shown)
+    }
+    return fromCopy(path, query, shown)
   }
 
   if (bodyLost) {
@@ -270,16 +298,6 @@ async function sendOnce(ticket, baseUrl, token, path, { method = 'GET', body, qu
     // Nothing queues a live-only write, and the server did it: say so, so it is not done twice.
     if (path.startsWith('/api/tasks') && !path.endsWith('/comments')) notifyTaskChanges()
     throw new ApiError(ANSWER_LOST_MESSAGE, 'answer_lost', response.status)
-  }
-
-  // `text` was read above, inside the deadline.
-  let data = null
-  if (text) {
-    try {
-      data = JSON.parse(text)
-    } catch {
-      data = null
-    }
   }
 
   if (!response.ok) {

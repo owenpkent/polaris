@@ -8,7 +8,7 @@ import { cacheGet, memoryBackend, setCacheBackend } from './offlineCache'
 import { resetOfflineStatus } from './offlineStatus'
 import { flushOutbox, setOutboxBackend } from './outbox'
 import { resetServerClock } from './serverClock'
-import { applyOutbox, openStore } from '../../command-center/src/core/index.ts'
+import { applyOnlineOnce, applyOutbox, openStore } from '../../command-center/src/core/index.ts'
 
 function jsonResponse(status, body) {
   return { ok: status >= 200 && status < 300, status, text: async () => JSON.stringify(body), json: async () => body }
@@ -129,5 +129,134 @@ describe('queue order against the real merge', () => {
 
     expect(store.requireTask(task.id).title).toBe('D')
     expect(store.taskHistory(task.id).filter((e) => e.kind === 'task.sync_conflict')).toHaveLength(0)
+  })
+})
+
+// The rest use a server whose clock is the test's, so "which edit is newer" is what it says it is.
+const START = Date.parse('2026-12-18T10:00:00.000Z')
+const conflictsOf = (store, id) => store.taskHistory(id).filter((e) => e.kind === 'task.sync_conflict')
+const hang = (init) => new Promise((resolve, reject) => {
+  init.signal.addEventListener('abort', () => reject(new DOMException('The operation was aborted.', 'AbortError')), { once: true })
+})
+
+function replay(store, init, results) {
+  const sent = JSON.parse(init.body)
+  const applied = applyOutbox(store, sent.ops.map((o) => ({ ...o, deviceId: sent.deviceId })))
+  results.push(...applied)
+  return Promise.resolve(jsonResponse(200, { results: applied }))
+}
+
+describe('a create the server saved, whose answer was lost', () => {
+  // +1s create (201, the body never comes), +10s a poll reads the list and the task, +16s the
+  // create is queued, +19s the title is edited offline, +21s it is edited on the PC, +24s back online.
+  test('keeps the version a poll read, so a later offline edit does not overwrite a newer one', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(START)
+    const store = openStore(':memory:', { now: () => new Date().toISOString() })
+    const client = createApiClient('http://x', 'tok')
+    let up = true
+    const results = []
+    global.fetch = vi.fn((url, init) => {
+      if (!up) return Promise.reject(new TypeError('Failed to fetch'))
+      if (url === 'http://x/api/outbox') return replay(store, init, results)
+      if (init?.method === 'POST' && url === 'http://x/api/tasks') {
+        const { opId, deviceId, id, ...body } = JSON.parse(init.body)
+        applyOnlineOnce(store, { opId, deviceId }, () => { const t = store.createTask(body, 'human', { id }); return { task: t, value: t } }, (tid) => store.requireTask(tid))
+        return Promise.resolve({ ok: true, status: 201, text: () => hang(init) })
+      }
+      if (url.startsWith('http://x/api/tasks?')) return Promise.resolve(jsonResponse(200, { tasks: store.searchTasks({}), total: 1 }))
+      if (url.startsWith('http://x/api/tasks/')) {
+        const id = url.split('/').pop()
+        return Promise.resolve(jsonResponse(200, { task: store.requireTask(id), subtasks: [], comments: [], history: store.taskHistory(id) }))
+      }
+      return Promise.resolve(jsonResponse(200, { events: [], headId: 1, now: new Date().toISOString() }))
+    })
+    const at = (s) => vi.advanceTimersByTimeAsync(START + s * 1000 - Date.now())
+
+    await client.listTasks(MY_TASKS_QUERY)
+    await at(1)
+    const creating = client.createTask({ title: 'Made here' })
+    await at(10)
+    const [{ id }] = (await client.listTasks(MY_TASKS_QUERY)).tasks
+    const saved = (await client.getTask(id)).task
+    await at(11)
+    up = false
+    await at(17)
+    await creating
+
+    const listed = (await client.listTasks(MY_TASKS_QUERY)).tasks
+    expect(listed.filter((t) => t.id === id)).toHaveLength(1)
+    const detail = await client.getTask(id)
+    expect(detail.task).toEqual(saved)
+    expect(detail.history).toHaveLength(1)
+
+    await at(19)
+    await client.updateTask(id, { title: 'Phone' })
+    await at(21)
+    store.updateTask(id, { title: 'PC' }, 'human')
+    await at(24)
+    up = true
+    await flushOutbox('http://x', 'tok')
+
+    expect(results.map((r) => r.status)).toEqual(['duplicate', 'conflict'])
+    expect(store.requireTask(id).title).toBe('PC')
+    expect(conflictsOf(store, id)).toHaveLength(1)
+  })
+})
+
+describe('a live save and a queued one to the same field', () => {
+  // Low is sent at +1s and High at +2s. The server takes Low at +3s, and High fails without
+  // reaching it. `highFailsAt` is before or after Low is answered; `between` is another device.
+  async function lowThenHigh({ highFailsAt, between, high = { priority: 'high' } }) {
+    vi.useFakeTimers()
+    vi.setSystemTime(START - 60000)
+    const store = openStore(':memory:', { now: () => new Date().toISOString() })
+    const task = store.createTask({ title: 'Original' })
+    const client = createApiClient('http://x', 'tok')
+    global.fetch.mockResolvedValueOnce(jsonResponse(200, { task, subtasks: [], comments: [] }))
+    await client.getTask(task.id)
+    await vi.advanceTimersByTimeAsync(START - Date.now())
+
+    const later = (ms, fn) => new Promise((resolve, reject) => { setTimeout(() => { try { resolve(fn()) } catch (e) { reject(e) } }, START + ms - Date.now()) })
+    const results = []
+    let patches = 0
+    global.fetch = vi.fn((url, init) => {
+      if (init?.method === 'PATCH') {
+        patches += 1
+        if (patches > 1) return later(highFailsAt, () => { throw new TypeError('Failed to fetch') })
+        return later(3000, () => jsonResponse(200, { task: store.updateTask(task.id, JSON.parse(init.body), 'human') }))
+      }
+      if (url === 'http://x/api/outbox') return replay(store, init, results)
+      return Promise.resolve(jsonResponse(200, { events: [], headId: 1, now: new Date().toISOString() }))
+    })
+    const at = (ms) => vi.advanceTimersByTimeAsync(START + ms - Date.now())
+    await at(1000)
+    const low = client.updateTask(task.id, { priority: 'low' })
+    await at(2000)
+    const second = client.updateTask(task.id, high)
+    if (between) {
+      await at(2500)
+      store.updateTask(task.id, between, 'human')
+    }
+    await at(5000)
+    await Promise.all([low, second])
+    await flushOutbox('http://x', 'tok')
+    return { store, id: task.id, results }
+  }
+
+  test.each([['after', 4000], ['before', 2200]])('the later one stands when it fails %s the earlier one is answered', async (_when, highFailsAt) => {
+    const { store, id, results } = await lowThenHigh({ highFailsAt })
+    expect(results.map((r) => r.status)).toEqual(['applied'])
+    expect(store.requireTask(id).priority).toBe('high')
+    expect(conflictsOf(store, id)).toHaveLength(0)
+  })
+
+  // The live save's answer also carries a title another device changed. The queued edit never saw
+  // that title, so it is still weighed by when it was made, and loses to it on the record.
+  test.each([['after', 4000], ['before', 2200]])('a newer edit from another device is still weighed (%s)', async (_when, highFailsAt) => {
+    const { store, id, results } = await lowThenHigh({ highFailsAt, between: { title: 'PC' }, high: { title: 'Phone' } })
+    expect(results.map((r) => r.status)).toEqual(['conflict'])
+    expect(store.requireTask(id)).toMatchObject({ title: 'PC', priority: 'low' })
+    expect(conflictsOf(store, id)).toHaveLength(1)
   })
 })

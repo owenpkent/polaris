@@ -381,9 +381,74 @@ describe('the order writes are queued in', () => {
 
     expect((await client.getBackup()).encryption).toBe(false)
     await vi.waitFor(async () => expect((await cacheGet(backupUrl)).data.encryption).toBe(false))
-    // The task list still comes from the copy, with the unsent title.
+    // The task list still shows the unsent title.
     expect((await client.listTasks(MY_TASKS_QUERY)).tasks.map((t) => t.title)).toEqual(['B'])
     expect(getOfflineState().pending).toBe(1)
+  })
+
+  // A was edited offline and cannot be sent yet (the server answers 503 to the queue, and takes
+  // ordinary saves). B is renamed on the server, and both reads after it must say so: the waiting
+  // edit to A is shown over the server's answer, and the rest of the answer is the server's.
+  test('with an edit to one task unsent, a save to another task shows at once', async () => {
+    const OTHER = { ...TASK, id: 't_bbbbbbbbbb', title: 'B' }
+    const client = createApiClient('http://x', 'tok')
+    await seed(client)
+    global.fetch.mockResolvedValueOnce(jsonResponse(200, { tasks: [TASK, OTHER], total: 2 }))
+    await client.listTasks(MY_TASKS_QUERY)
+    const listUrl = global.fetch.mock.calls.at(-1)[0]
+    global.fetch.mockResolvedValueOnce(jsonResponse(200, { task: OTHER, subtasks: [], comments: [] }))
+    await client.getTask(OTHER.id)
+
+    global.fetch = vi.fn(() => Promise.reject(new TypeError('Failed to fetch')))
+    await client.updateTask(TASK.id, { title: 'A offline' })
+    await client.addComment(TASK.id, 'Said offline')
+    const made = (await client.createTask({ title: 'Made offline' })).task
+
+    let other = OTHER
+    global.fetch = vi.fn((url, init) => {
+      if (url === 'http://x/api/outbox') return Promise.resolve(jsonResponse(503, { error: { code: 'Updating', message: 'Polaris is being updated.' } }))
+      if (init?.method === 'PATCH') {
+        other = { ...other, ...JSON.parse(init.body), updatedAt: '2026-09-21T11:00:00.000Z' }
+        return Promise.resolve(jsonResponse(200, { task: other }))
+      }
+      if (url === listUrl) return Promise.resolve(jsonResponse(200, { tasks: [TASK, other], total: 2 }))
+      if (url.endsWith(OTHER.id)) return Promise.resolve(jsonResponse(200, { task: other, subtasks: [], comments: [] }))
+      if (url.endsWith(TASK.id)) return Promise.resolve(jsonResponse(200, { task: TASK, subtasks: [], comments: [{ id: 'c_1', author: 'human', body: 'Earlier', createdAt: TASK.updatedAt }] }))
+      return Promise.resolve(jsonResponse(200, { events: [], headId: 1, now: new Date().toISOString() }))
+    })
+    expect((await client.updateTask(OTHER.id, { title: 'B1' })).task.title).toBe('B1')
+    expect((await client.getTask(OTHER.id)).task).toEqual(other)
+    const rows = (data) => data.tasks.map((t) => [t.id, t.title])
+    const want = [[made.id, 'Made offline'], [TASK.id, 'A offline'], [OTHER.id, 'B1']]
+    expect(rows(await client.listTasks(MY_TASKS_QUERY))).toEqual(want)
+    const a = await client.getTask(TASK.id)
+    expect(a.task.title).toBe('A offline')
+    expect(a.comments.map((c) => c.body)).toEqual(['Earlier', 'Said offline'])
+    expect(getOfflineState()).toMatchObject({ offline: false, pending: 3 })
+
+    // The same from the copy, with the server gone again.
+    global.fetch = vi.fn(() => Promise.reject(new TypeError('Failed to fetch')))
+    expect(rows(await client.listTasks(MY_TASKS_QUERY))).toEqual(want)
+    expect((await client.getTask(OTHER.id)).task.title).toBe('B1')
+  })
+
+  // Reopened offline, so the server's list of open tasks does not have it yet.
+  test('a task reopened offline stays in the open list while it waits, and one completed stays out', async () => {
+    const DONE = { ...TASK, id: 't_bbbbbbbbbb', title: 'Finished' }
+    const client = createApiClient('http://x', 'tok')
+    global.fetch.mockResolvedValueOnce(jsonResponse(200, { tasks: [TASK, DONE], total: 2 }))
+    await client.listTasks(MY_TASKS_QUERY)
+    const listUrl = global.fetch.mock.calls[0][0]
+    global.fetch = vi.fn(() => Promise.reject(new TypeError('Failed to fetch')))
+    await client.completeTask(DONE.id)
+    await client.reopenTask(DONE.id)
+    await client.completeTask(TASK.id)
+    global.fetch = vi.fn((url) => {
+      if (url === 'http://x/api/outbox') return Promise.resolve(jsonResponse(503, {}))
+      if (url === listUrl) return Promise.resolve(jsonResponse(200, { tasks: [TASK], total: 1 }))
+      return Promise.resolve(jsonResponse(200, { events: [], headId: 1, now: new Date().toISOString() }))
+    })
+    expect((await client.listTasks(MY_TASKS_QUERY)).tasks.map((t) => t.title)).toEqual(['Finished'])
   })
 
   // One edit too big to send, a write that is answered late, and a small edit queued behind that
