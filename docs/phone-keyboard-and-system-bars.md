@@ -128,6 +128,40 @@ moving between fields does not flash it. The unit tests are in src/keyboard.test
 `tabBarStepsAsideWhileTheKeyboardIsOpen` in the Android app's AppEndToEndTest checks it with a real
 keyboard.
 
+**Everything above the keyboard belongs to what is being typed (2026-12-17).** Hiding the tab bar was
+not enough: in the app the WebView is only about 400px tall with the keyboard up, and the top bar
+(56px and the status bar's height), the task panel's own sticky header (about 64px) and a sheet that
+stopped 56px short of the top left a few lines of room for a field, with a sheet's Create button
+scrolled out of sight under the keyboard. So while `data-keyboard="open"` is on `<html>`, and only
+under 640px, src/index.css changes these (nothing changes with the keyboard closed, or above 640px):
+
+- **The top bar stops sticking.** It keeps its place in the page and scrolls away with it. On a
+  current WebView the page runs under the status bar and the bar's own `--safe-top` padding is what
+  backs the status icons, so a fixed strip as tall as `--safe-top` and in the bars' colour
+  (`var(--bg2)`, the one `barColour` reads) stays at the top, above every layer, from
+  `body::before`. In a browser `--safe-top` is 0 and the strip has no height.
+- **The task panel starts at `--safe-top`**, over the top bar, and its header (Mark complete, Close)
+  scrolls with the panel instead of sticking. Its scroll padding drops from 72px to 8px, since no
+  header is stuck. Esc and the system Back still close it, and the header sticks again when the
+  keyboard goes.
+- **A sheet may use the full height** under the status bar (`100vh - var(--safe-top)`) and gives back
+  a little of its top padding. The New task sheet's Cancel and Create are a foot stuck to the bottom
+  of the sheet (`.sheet-foot`, after `.add-due-foot`), at all times, so Create is always in reach; the
+  foot carries the sheet's bottom padding and safe area, and the date step keeps its own foot
+  instead of using this one.
+- **Room kept for the hidden bars is given back.** `html` scroll padding is 16px at the bottom and
+  `--safe-top` plus 8px at the top, and the undo toast and the list of failed undos sit 16px above
+  the bottom edge instead of 80px, where the tab bar was.
+- **Dialogs and the connect screen** take the height there is: the search dialog and `.modal` with
+  less padding, the connect form with less above it.
+
+All of it is a CSS rule on the attribute, so no layout is measured and nothing is moved by script.
+The one jump to expect is the panel and the sheets growing when the keyboard opens, while the
+WebView is scrolling the focused box into view; the look `showFocusedBox` takes once the height has
+settled puts a box that ended up cut off back in view. e2e/clipping.spec.js ("nothing is cut off
+with the keyboard open") shortens the window the way the app's keyboard does (`openKeyboard` in
+e2e/support.js).
+
 **The box being typed in shows whole.** When the keyboard comes up over a focused box, the WebView
 scrolls the box to the middle of what is left, and nothing more is needed. That holds when
 the text comes after the keyboard, as it does from a finger. If text arrives while the keyboard is

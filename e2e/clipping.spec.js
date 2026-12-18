@@ -1,6 +1,6 @@
 import { test, expect } from './fixtures.js'
 import { TOKEN } from './server.js'
-import { VIEWS, applyViewSettings, boardCardExtras, clippedContent, createTask, danglingLines, endPosition, hiddenFocusRings, fakeUpdate, isPhone, LONG_SUFFIX, longNames, openTask, openView, pinServerClock, seedThread, smallTargets } from './support.js'
+import { VIEWS, applyViewSettings, boardCardExtras, clippedContent, createTask, danglingLines, endPosition, hiddenFocusRings, fakeUpdate, isPhone, LONG_SUFFIX, longNames, openKeyboard, closeKeyboard, openTask, openView, pinServerClock, seedThread, smallTargets } from './support.js'
 
 // Nothing is cut off (CONTRIBUTING.md, "Nothing is cut off"): every view, panel, sheet, and menu
 // is checked with clippedContent (e2e/support.js), which fails on text a box hides, content off
@@ -1075,5 +1075,148 @@ test.describe('the top bar under a status bar', { tag: ['@flow'] }, () => {
     // 8px under the bar, and the picker's own 1px border.
     await expect.poll(async () => (await menu.boundingBox()).y).toBeGreaterThanOrEqual(48)
     await page.keyboard.press('Escape')
+  })
+})
+
+// With a phone's on-screen keyboard open the app's WebView is only about 400px tall, and everything
+// above the keyboard belongs to what is being typed (src/index.css, html[data-keyboard='open'];
+// docs/phone-keyboard-and-system-bars.md). openKeyboard in e2e/support.js shortens the window the
+// way the app's keyboard does, with a text field already focused.
+test.describe('nothing is cut off with the keyboard open', { tag: ['@a11y', '@all-widths'] }, () => {
+  // With the keyboard "up", the sweep without its focus rings: hiddenFocusRings focuses every control,
+  // and a real keyboard would follow focus to a button and go away, which ends the layout under
+  // test. The rings are checked once the keyboard is closed again.
+  async function expectNothingCutOffUp(page) {
+    expect([...(await clippedContent(page)), ...(await danglingLines(page))]).toEqual([])
+  }
+
+  // The box lies whole inside the visible height.
+  async function expectInView(page, box, what) {
+    const height = page.viewportSize().height
+    const r = await box.boundingBox()
+    expect(r, `${what} is on screen`).not.toBeNull()
+    expect(r.y, `${what}: top`).toBeGreaterThanOrEqual(-0.5)
+    expect(r.y + r.height, `${what}: bottom`).toBeLessThanOrEqual(height + 0.5)
+  }
+
+  test('the New task sheet keeps the title, the quick dates, and Create in view', async ({ page }, testInfo) => {
+    test.skip(!isPhone(testInfo), 'the keyboard layout is for a phone')
+    await openView(page)
+    await page.getByRole('button', { name: 'New task' }).click()
+    const sheet = page.getByRole('dialog', { name: 'New task' })
+    const title = sheet.getByRole('textbox', { name: 'New task name' })
+    await title.fill(WORDY)
+    await title.focus()
+    await openKeyboard(page)
+    await expectInView(page, sheet, 'the sheet')
+    await expectInView(page, title, 'the title box')
+    await expectInView(page, sheet.getByRole('button', { name: 'Tomorrow', exact: true }), 'Tomorrow')
+    await expectInView(page, sheet.getByRole('button', { name: 'Create', exact: true }), 'Create')
+    await expectInView(page, sheet.getByRole('button', { name: 'Cancel', exact: true }), 'Cancel')
+    expect((await sheet.getByRole('button', { name: 'Create', exact: true }).boundingBox()).height).toBeGreaterThanOrEqual(44)
+    await expectNothingCutOffUp(page)
+    // Create stays in reach with the notes box focused too, which scrolls the sheet.
+    await sheet.getByRole('textbox', { name: 'Notes' }).fill(`${WORDY}\n${WORDY}\n${WORDY}`)
+    await expectInView(page, sheet.getByRole('button', { name: 'Create', exact: true }), 'Create with long notes')
+    await expectInView(page, sheet.getByRole('textbox', { name: 'Notes' }), 'the notes box')
+    await closeKeyboard(page)
+    await expectNothingCutOff(page)
+  })
+
+  test('the task panel starts at the top, and the title, notes, subtask, and comment boxes show whole', async ({ page, request }, testInfo) => {
+    test.skip(!isPhone(testInfo), 'the keyboard layout is for a phone')
+    const title = await createTask(request, testInfo, 'keyboard panel')
+    await openView(page)
+    await openTask(page, title)
+    const panel = page.getByRole('dialog', { name: 'Task details' })
+    // A task with no comments shows a quiet row that opens the box. It is opened first: a real
+    // keyboard follows focus, but openKeyboard's shortened window does not close when focus leaves
+    // a field for a button, so a button pressed with the keyboard "up" would read as a short window.
+    await panel.getByRole('button', { name: 'Add a comment' }).click()
+    const comment = panel.getByRole('textbox', { name: 'Add a comment' })
+    await expect(comment).toBeFocused()
+    await comment.fill('Draft') // a draft keeps the box open when focus leaves it
+    const titleBox = panel.getByRole('textbox', { name: 'Task title' })
+    await titleBox.focus()
+    await openKeyboard(page)
+    // The top bar no longer sticks (it scrolls away), the panel covers it from the top of the
+    // screen, and the panel's header scrolls with its content.
+    expect(await page.getByRole('banner').evaluate((el) => getComputedStyle(el).position)).toBe('static')
+    expect((await panel.boundingBox()).y).toBeLessThanOrEqual(0.5)
+    await expectInView(page, titleBox, 'the title box')
+    await expectNothingCutOffUp(page)
+
+    const notes = panel.getByRole('textbox', { name: 'Notes' })
+    await notes.focus()
+    await page.waitForTimeout(500)
+    await expectInView(page, notes, 'the notes box')
+
+    await panel.getByRole('button', { name: 'Add subtask' }).last().click()
+    await page.waitForTimeout(600)
+    const subtask = panel.getByRole('textbox', { name: 'Subtask name' })
+    await expect(subtask).toBeFocused()
+    await page.waitForTimeout(400)
+    await expectInView(page, subtask, 'the subtask box')
+
+    await comment.focus()
+    await page.waitForTimeout(400)
+    await expectInView(page, comment, 'the comment box')
+    // The panel's header is not stuck: Close has scrolled away with it.
+    expect((await panel.getByRole('button', { name: 'Close task details' }).boundingBox()).y).toBeLessThan(0)
+    await expectNothingCutOffUp(page)
+
+    // Putting the keyboard away brings the top bar's place and the stuck header back.
+    await closeKeyboard(page)
+    expect(await page.getByRole('banner').evaluate((el) => getComputedStyle(el).position)).toBe('sticky')
+    expect((await panel.boundingBox()).y).toBeGreaterThanOrEqual(56)
+    await expectNothingCutOff(page)
+  })
+
+  test('the status bar strip stays at the top when the top bar scrolls away', async ({ page }, testInfo) => {
+    test.skip(!isPhone(testInfo), 'the keyboard layout is for a phone')
+    await openView(page)
+    await page.addStyleTag({ content: ':root { --safe-top: 40px; }' })
+    await page.getByRole('button', { name: 'Search tasks' }).click()
+    const field = page.getByRole('dialog', { name: 'Search tasks' }).getByRole('textbox', { name: 'Search tasks' })
+    await field.focus()
+    await openKeyboard(page)
+    const strip = await page.evaluate(() => {
+      const s = getComputedStyle(document.body, '::before')
+      return { position: s.position, height: s.height, background: s.backgroundColor }
+    })
+    expect(strip.position).toBe('fixed')
+    expect(strip.height).toBe('40px')
+    expect(strip.background).not.toBe('rgba(0, 0, 0, 0)')
+    // The search box is below the strip, not under the status bar.
+    expect((await field.boundingBox()).y).toBeGreaterThanOrEqual(40)
+    await closeKeyboard(page)
+    expect(await page.evaluate(() => getComputedStyle(document.body, '::before').position)).not.toBe('fixed')
+  })
+
+  test('the search dialog keeps its box and its results inside the visible height', async ({ page }, testInfo) => {
+    test.skip(!isPhone(testInfo), 'the keyboard layout is for a phone')
+    await openView(page)
+    await page.getByRole('button', { name: 'Search tasks' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Search tasks' })
+    const field = dialog.getByRole('textbox', { name: 'Search tasks' })
+    await field.fill('audit')
+    await field.focus()
+    await openKeyboard(page)
+    await expectInView(page, dialog, 'the dialog')
+    await expectInView(page, field, 'the search box')
+    await expectNothingCutOffUp(page)
+    await closeKeyboard(page)
+  })
+
+  test('the connect form keeps its first field in view', async ({ page }, testInfo) => {
+    test.skip(!isPhone(testInfo), 'the keyboard layout is for a phone')
+    // No saved server, so the Board shows the connect screen (NotConnected.jsx).
+    await page.goto('/?view=board')
+    const url = page.getByRole('textbox', { name: 'Server URL' })
+    await expect(url).toBeVisible()
+    await url.focus()
+    await openKeyboard(page)
+    await expectInView(page, url, 'the first field of the connect form')
+    await expectNothingCutOffUp(page)
   })
 })

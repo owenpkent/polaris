@@ -279,7 +279,7 @@ export default function NewTaskSheet({ open, onClose, onCreate, projects = [], o
         role="dialog"
         aria-modal="true"
         aria-label="New task"
-        className={step === 'date' ? 'sheet sheet-cal' : 'sheet'}
+        className={step === 'date' ? 'sheet sheet-cal' : 'sheet sheet-has-foot'}
         onSubmit={submit}
       >
         {step === 'date' ? (
@@ -383,7 +383,9 @@ export default function NewTaskSheet({ open, onClose, onCreate, projects = [], o
 
         {error && <p className="sheet-error" role="alert">{error}</p>}
 
-        <div className="sheet-actions">
+        {/* Stuck to the bottom of the sheet (.sheet-foot), so Create stays in reach while the
+            fields scroll, and above the on-screen keyboard. */}
+        <div className="sheet-actions sheet-foot">
           <button type="button" className="btn" onClick={cancel} disabled={busy}>Cancel</button>
           <button type="submit" ref={createRef} className="btn btn-primary" disabled={busy || !title.trim()}>Create</button>
         </div>

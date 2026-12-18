@@ -1013,10 +1013,12 @@ export default function TaskDetailPanel({ taskId, onClose, onChanged, onOpenTask
       role="dialog"
       aria-modal="true"
       aria-label="Task details"
+      className="task-panel"
       onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 0)}
       style={{
+        // top and scroll-padding-top are in .task-panel (src/index.css): under the top bar, or on
+        // a phone with the keyboard open, from the top of the screen.
         position: 'fixed',
-        top: 'calc(56px + var(--safe-top))',
         right: 0,
         bottom: 0,
         width: 560,
@@ -1028,9 +1030,9 @@ export default function TaskDetailPanel({ taskId, onClose, onChanged, onOpenTask
         overflowY: 'auto',
         boxSizing: 'border-box',
         // No top padding: the sticky header row brings its own, so it sits flush at the top.
-        // A control reached with Tab scrolls clear of that row instead of under it.
+        // A control reached with Tab scrolls clear of that row instead of under it
+        // (scroll-padding-top in .task-panel).
         padding: '0 28px 24px',
-        scrollPaddingTop: 72,
         display: 'flex',
         flexDirection: 'column',
         gap: 20,
