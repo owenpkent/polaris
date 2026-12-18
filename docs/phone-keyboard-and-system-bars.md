@@ -179,6 +179,16 @@ taller than what is visible (long notes) is left to the browser, which keeps the
 after the tap, and the three tests that open a box with a real tap now also check it as soon as
 the keyboard is up, before anything is typed.
 
+**Putting the keyboard away with a field still focused.** Android's Back closes the keyboard and
+leaves the focus, and with the keyboard up the task panel's header does not stick, so a one-line
+box such as Notes may be sitting right under the panel's top. When the header sticks again it
+would cover that box. So at the moment the attribute is cleared (and only then, for a keyboard that
+was marked open, never for an address bar's change of height) src/keyboard.js calls
+`scrollIntoView({ block: 'nearest' })` on the focused text field (`keepFocusedBoxClear`). The
+scroll padding is the stuck header's height again by then, so a covered box moves just clear of it
+and a box already clear stays put. It runs straight after the attribute is cleared, without
+waiting for a frame, because scrollIntoView makes the browser apply the new styles first.
+
 ## Sources
 
 - [Capacitor SystemBars docs](https://unpkg.com/@capacitor/core@8.5.2/system-bars.md)

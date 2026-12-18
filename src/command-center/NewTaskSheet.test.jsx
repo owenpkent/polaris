@@ -303,6 +303,20 @@ describe('NewTaskSheet', () => {
     expect(screen.getByRole('button', { name: 'Create' }).hasAttribute('disabled')).toBe(false)
   })
 
+  test('the error of a failed create is in the stuck foot with the buttons, not in the scrolling fields', async () => {
+    const { onCreate, container } = renderSheet()
+    onCreate.mockRejectedValueOnce(new Error('Server away'))
+    fireEvent.change(screen.getByRole('textbox', { name: 'New task name' }), { target: { value: 'x' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }))
+    const alert = await screen.findByRole('alert')
+    const foot = container.querySelector('.sheet-foot')
+    expect(foot.contains(alert)).toBe(true)
+    expect(foot.contains(screen.getByRole('button', { name: 'Create' }))).toBe(true)
+    expect(foot.contains(screen.getByRole('button', { name: 'Cancel' }))).toBe(true)
+    // Over the buttons.
+    expect(alert.compareDocumentPosition(screen.getByRole('button', { name: 'Cancel' })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
   test('Esc, Cancel, and the backdrop close it', () => {
     const { onClose, container } = renderSheet()
     fireEvent.keyDown(document, { key: 'Escape' })

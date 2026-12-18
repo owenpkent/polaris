@@ -969,6 +969,9 @@ test.describe('nothing is cut off by the completed toast', { tag: ['@a11y', '@al
   })
 
   test('a failed Undo shows whole, with Retry and Dismiss', async ({ page, request }, testInfo) => {
+    // It ends with the whole of My tasks checked, in a list as long as the worker's earlier tests
+    // have made it: late in a CI part that is more than 30 seconds of focusing and photographing.
+    test.slow()
     const title = await createTask(request, testInfo, `${WORDY} ${LONG_SUFFIX}`)
     // The toast slides in, and a focus ring measured during that would be measured in the wrong place.
     await page.emulateMedia({ reducedMotion: 'reduce' })
@@ -1218,5 +1221,106 @@ test.describe('nothing is cut off with the keyboard open', { tag: ['@a11y', '@al
     await openKeyboard(page)
     await expectInView(page, url, 'the first field of the connect form')
     await expectNothingCutOffUp(page)
+  })
+})
+
+// A refused create keeps its reason with the buttons: the New task sheet's error line is in the
+// stuck foot (NewTaskSheet.jsx, .sheet-foot), over Cancel and Create, so it is never below the
+// fold of the scrolling fields.
+test.describe('a refused New task keeps its reason in sight', { tag: ['@a11y', '@all-widths'] }, () => {
+  const REFUSAL =
+    'The server refused this task: the title is fine, but the project it was filed under has been archived, ' +
+    'so no new task can be added to it until an owner switches Track as project back on for that repository, ' +
+    'and then every task that was filed there earlier will show again. Unbrokenwordthatkeepsgoingwithoutanyplacetobreakatall'
+
+  async function refuseCreates(page) {
+    await page.route('**/api/tasks', (route) =>
+      route.request().method() === 'POST'
+        ? route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ error: { code: 'invalid', message: REFUSAL } }) })
+        : route.fallback())
+  }
+
+  async function expectReasonBesideCreate(page, sheet) {
+    const alert = sheet.getByRole('alert')
+    await expect(alert).toBeVisible()
+    const height = page.viewportSize().height
+    const reason = await alert.boundingBox()
+    const create = await sheet.getByRole('button', { name: 'Create', exact: true }).boundingBox()
+    expect(reason.y, 'the reason starts on screen').toBeGreaterThanOrEqual(-0.5)
+    expect(reason.y + reason.height, 'the reason ends on screen').toBeLessThanOrEqual(height + 0.5)
+    expect(reason.y + reason.height, 'the reason is above Create').toBeLessThanOrEqual(create.y + 0.5)
+    expect(create.y + create.height, 'Create is on screen').toBeLessThanOrEqual(height + 0.5)
+    expect(create.height, 'Create keeps its height').toBeGreaterThanOrEqual(44)
+    expect([...(await clippedContent(page, sheet)), ...(await danglingLines(page, sheet))]).toEqual([])
+  }
+
+  test('with the sheet scrolled to the top, the reason shows over Create', async ({ page }, testInfo) => {
+    test.skip(!isPhone(testInfo), 'the sheet is a phone layout')
+    await refuseCreates(page)
+    await openView(page)
+    await page.getByRole('button', { name: 'New task' }).click()
+    const sheet = page.getByRole('dialog', { name: 'New task' })
+    await sheet.getByRole('textbox', { name: 'New task name' }).fill('Book the van service')
+    await sheet.evaluate((el) => { el.scrollTop = 0 })
+    await sheet.getByRole('button', { name: 'Create', exact: true }).click()
+    await expectReasonBesideCreate(page, sheet)
+    // Nothing scrolled to show it: the sheet is still at the top.
+    expect(await sheet.evaluate((el) => el.scrollTop)).toBe(0)
+  })
+
+  test('with the keyboard open, the reason shows over Create and the fields still scroll under the foot', async ({ page }, testInfo) => {
+    test.skip(!isPhone(testInfo), 'the sheet is a phone layout')
+    await refuseCreates(page)
+    await openView(page)
+    await page.getByRole('button', { name: 'New task' }).click()
+    const sheet = page.getByRole('dialog', { name: 'New task' })
+    const title = sheet.getByRole('textbox', { name: 'New task name' })
+    await title.fill('Book the van service')
+    await title.focus()
+    await openKeyboard(page)
+    // A click would move focus to the button and a real keyboard would follow it away; this one
+    // presses Create without taking the focus.
+    await sheet.getByRole('button', { name: 'Create', exact: true }).dispatchEvent('click')
+    await expectReasonBesideCreate(page, sheet)
+    // The title box is still reachable above the foot, which has grown by the reason.
+    await expect.poll(async () => {
+      const box = await title.boundingBox()
+      const create = await sheet.getByRole('button', { name: 'Create', exact: true }).boundingBox()
+      return box.y >= -0.5 && box.y + box.height <= create.y
+    }).toBe(true)
+    await closeKeyboard(page)
+  })
+})
+
+// With the keyboard up the task panel's header does not stick, so a one-line field can sit right
+// under the panel's top. Android's Back puts the keyboard away and leaves the focus, the header
+// sticks again, and src/keyboard.js (keepFocusedBoxClear) scrolls the field just clear of it.
+test.describe('putting the keyboard away keeps the focused field clear of the header', { tag: ['@a11y', '@all-widths'] }, () => {
+  test('the Notes box is not left under the header that sticks again', async ({ page, request }, testInfo) => {
+    test.skip(!isPhone(testInfo), 'the keyboard layout is for a phone')
+    const title = await createTask(request, testInfo, 'keyboard header restore')
+    await openView(page)
+    await openTask(page, title)
+    const panel = page.getByRole('dialog', { name: 'Task details' })
+    const notes = panel.getByRole('textbox', { name: 'Notes' })
+    await notes.focus()
+    await openKeyboard(page)
+    // The header scrolls with the panel now. Scroll until the Notes box is 8px under the panel's top.
+    await panel.evaluate((el) => {
+      const box = Array.from(el.querySelectorAll('textarea')).find((t) => t.getAttribute('placeholder') === 'What is this task about?')
+      el.scrollTop += box.getBoundingClientRect().top - el.getBoundingClientRect().top - 8
+    })
+    await expect.poll(async () => (await notes.boundingBox()).y - (await panel.boundingBox()).y, { message: 'the Notes box is not near the top of the panel' }).toBeLessThan(40)
+    await expect(notes).toBeFocused()
+
+    await closeKeyboard(page)
+    // No sweep before this: the sweep focuses controls and scrolls them to the middle.
+    await expect(notes).toBeFocused()
+    const header = panel.getByRole('button', { name: /^(Mark complete|Completed)$/ }).locator('xpath=..')
+    await expect.poll(async () => {
+      const box = await notes.boundingBox()
+      const head = await header.boundingBox()
+      return box.y - (head.y + head.height)
+    }, { message: 'the Notes box is still under the header' }).toBeGreaterThanOrEqual(-0.5)
   })
 })

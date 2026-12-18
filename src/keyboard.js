@@ -27,6 +27,9 @@
 // stands, and this runs only for the keyboard coming up: a later change of height (a phone
 // browser's address bar while the owner scrolls) never pulls the page back to the box.
 
+// When the keyboard that was marked open goes away and a text field keeps focus, that field is
+// scrolled just clear of the bars that stick again (keepFocusedBoxClear), and only then.
+
 export const SHOW_DELAY_MS = 200
 // How long the visible height has to hold still after the keyboard comes up before the focused
 // box is looked at. The browser's own scroll follows the resize within about 50ms.
@@ -80,6 +83,20 @@ export function showFocusedBox(win = window) {
   return true
 }
 
+// The keyboard going away with a text field still focused (Android's Back puts it away and leaves
+// the focus). While it was up the top bar and the task panel's header did not stick, so a one-line
+// field could sit right under the panel's top; now the header sticks again and would cover it. The
+// scroll padding is the stuck header's height again, so a nearest scrollIntoView moves a covered
+// field just clear of it and leaves one already clear alone. Called right after the attribute is
+// cleared: scrollIntoView makes the browser apply the new styles first, so no frame is waited for.
+// Returns whether a field was looked at. jsdom has no scrollIntoView.
+export function keepFocusedBoxClear(win = window) {
+  const el = win.document.activeElement
+  if (!isTextEntry(el) || typeof el.scrollIntoView !== 'function') return false
+  el.scrollIntoView({ block: 'nearest' })
+  return true
+}
+
 // Starts watching and returns a function that stops it and clears the attribute.
 export function watchKeyboard(win = window) {
   const root = win.document.documentElement
@@ -126,7 +143,11 @@ export function watchKeyboard(win = window) {
     if (root.dataset.keyboard !== 'open' || showTimer !== null) return
     showTimer = win.setTimeout(() => {
       showTimer = null
-      setOpen(keyboardLooksOpen(baseline, win))
+      const open = keyboardLooksOpen(baseline, win)
+      setOpen(open)
+      // This timer only runs for a keyboard that was marked open, and only here is it marked closed,
+      // so no other change of height (an address bar) reaches the scroll.
+      if (!open) keepFocusedBoxClear(win)
     }, SHOW_DELAY_MS)
   }
 

@@ -1679,7 +1679,9 @@ body.is-reordering { overflow-anchor: none; }
    unchanged, so Close still comes last in the tab cycle. The row bleeds over the panel's 28px side
    padding so its background covers what scrolls under it, and draws its bottom line only once
    something has (`is-scrolled`). */
-.task-panel { top: calc(56px + var(--safe-top)); scroll-padding-top: 72px; }
+/* A control scrolled to clears the stuck header, whose height TaskDetailPanel.jsx measures into
+   --task-header (it wraps to two rows at 320px); 64px is its height on one row. */
+.task-panel { top: calc(56px + var(--safe-top)); scroll-padding-top: calc(var(--task-header, 64px) + 8px); }
 .task-panel-header {
   position: sticky;
   top: 0;
@@ -2579,6 +2581,9 @@ body.is-reordering { overflow-anchor: none; }
    so nothing is padded twice. The date step has its own stuck foot and does not use this. */
 .sheet.sheet-has-foot { padding-bottom: 0; }
 .sheet-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
   position: sticky;
   bottom: 0;
   z-index: 1;
@@ -2587,9 +2592,15 @@ body.is-reordering { overflow-anchor: none; }
   border-top: 1px solid var(--bd);
   background: var(--bg2);
 }
-/* A field scrolled into view by focus stops clear of the foot (12px, a 44px button, 20px, and 4px
-   for a ring), not under it. */
-.sheet-has-foot :is(input, textarea, select, .sheet-chip) { scroll-margin-bottom: 80px; }
+/* The foot holds an error line over the buttons when a create is refused, so the reason is never
+   below the fold. The words wrap and are never shortened; a very long message scrolls inside its
+   own box (40vh at most) so the buttons stay on the sheet. */
+.sheet-foot .sheet-error { margin: 0; max-height: 40vh; overflow-y: auto; overflow-wrap: anywhere; }
+.sheet-foot .sheet-actions { margin-top: 0; }
+/* A field or a button scrolled into view by focus stops clear of the foot: its height, measured into
+   --sheet-foot by NewTaskSheet.jsx (error line included, and 4px for a ring); 80px is 12px, a 44px
+   button, 20px, and a ring before it is measured. */
+.sheet-has-foot > :not(.sheet-foot) :is(input, textarea, select, button) { scroll-margin-bottom: var(--sheet-foot, 80px); }
 .sheet-error { margin: 0 0 12px; font-size: 0.875rem; color: var(--red); }
 
 /* "When is it due?" (AddDuePanel.jsx): the step after a new task's title, in a popover on a
@@ -2963,10 +2974,10 @@ body.is-reordering { overflow-anchor: none; }
      them for the 308px seven 44px days need. */
   .sheet-cal .cal { margin: 0 -15px; }
   .sheet-foot { padding-bottom: calc(20px + env(safe-area-inset-bottom)); }
-  .sheet-has-foot :is(input, textarea, select, .sheet-chip) { scroll-margin-bottom: calc(80px + env(safe-area-inset-bottom)); }
+  .sheet-has-foot > :not(.sheet-foot) :is(input, textarea, select, button) { scroll-margin-bottom: var(--sheet-foot, calc(80px + env(safe-area-inset-bottom))); }
   /* With the keyboard up there is no navigation bar under the sheet, so the foot is tighter. */
   html[data-keyboard='open'] .sheet-foot { padding-bottom: 12px; }
-  html[data-keyboard='open'] .sheet-has-foot :is(input, textarea, select, .sheet-chip) { scroll-margin-bottom: 72px; }
+  html[data-keyboard='open'] .sheet-has-foot > :not(.sheet-foot) :is(input, textarea, select, button) { scroll-margin-bottom: var(--sheet-foot, 72px); }
 }
 
 @media (prefers-reduced-motion: reduce) {

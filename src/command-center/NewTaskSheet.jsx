@@ -168,6 +168,21 @@ export default function NewTaskSheet({ open, onClose, onCreate, projects = [], o
     return () => document.removeEventListener('keydown', handleKeyDown)
   }, [open, onClose, step, busy])
 
+  // The foot grows with an error in it, so its height is measured into --sheet-foot (plus 4px for
+  // an outward focus ring) and a field scrolled into view by focus stops clear of it
+  // (scroll-margin-bottom in index.css; 80px is the fallback). jsdom has no ResizeObserver.
+  const footRef = useRef(null)
+  useEffect(() => {
+    const form = containerRef.current
+    const foot = footRef.current
+    if (!open || step !== 'form' || !form || !foot || typeof ResizeObserver === 'undefined') return undefined
+    const fit = () => form.style.setProperty('--sheet-foot', `${foot.offsetHeight + 4}px`)
+    fit()
+    const observer = new ResizeObserver(fit)
+    observer.observe(foot)
+    return () => observer.disconnect()
+  }, [open, step])
+
   // The date step opens on the day already picked (or today), focused, so Enter keeps it.
   useEffect(() => {
     if (step === 'date') containerRef.current?.querySelector('[data-cal-focus]')?.focus()
@@ -381,13 +396,15 @@ export default function NewTaskSheet({ open, onClose, onCreate, projects = [], o
           <p className="field-label sheet-link" title={sourceUrl}>Link: {linkLabel(sourceUrl)}</p>
         )}
 
-        {error && <p className="sheet-error" role="alert">{error}</p>}
-
         {/* Stuck to the bottom of the sheet (.sheet-foot), so Create stays in reach while the
-            fields scroll, and above the on-screen keyboard. */}
-        <div className="sheet-actions sheet-foot">
-          <button type="button" className="btn" onClick={cancel} disabled={busy}>Cancel</button>
-          <button type="submit" ref={createRef} className="btn btn-primary" disabled={busy || !title.trim()}>Create</button>
+            fields scroll, and above the on-screen keyboard. The error is in it too, over the
+            buttons, so a refusal is never out of sight below the fold. */}
+        <div className="sheet-foot" ref={footRef}>
+          {error && <p className="sheet-error" role="alert">{error}</p>}
+          <div className="sheet-actions">
+            <button type="button" className="btn" onClick={cancel} disabled={busy}>Cancel</button>
+            <button type="submit" ref={createRef} className="btn btn-primary" disabled={busy || !title.trim()}>Create</button>
+          </div>
         </div>
         </>
         )}
