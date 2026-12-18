@@ -237,11 +237,26 @@ async function sendOnce(ticket, baseUrl, token, path, { method = 'GET', body, qu
   const queuedUnheard = savedUnheard ? await queueNow() : undefined
   // This write has its answer, so a flush must not wait for it (it may be the one flushing).
   markArrived(ticket)
+  let unsent = false
   if (replay && !savedUnheard) {
     const { offline: wasOffline, pending, lastSync } = getOfflineState()
-    if (wasOffline || (pending > 0 && !lastSync?.failed)) await flushOutbox(trimmedBase, token)
+    if (wasOffline || (pending > 0 && !lastSync?.failed)) {
+      await flushOutbox(trimmedBase, token)
+      // Edits that are still waiting to be sent (the route dropped again, or the flush was put
+      // off) and will be tried again. Ones the server refused are the owner's to deal with, and
+      // do not count here.
+      const after = getOfflineState()
+      unsent = after.pending > 0 && !after.lastSync?.failed
+    }
   }
   markOnline()
+  // This answer was read before the flush, so it is the server's state without those edits, and
+  // the copy is what shows them (a task made offline, a new title). Storing the answer would wipe
+  // them from every view until they are sent, so the copy answers instead, as it does offline.
+  if (unsent && cacheable && response.ok && !bodyLost) {
+    const cached = await cacheGet(url)
+    if (cached) return fromCopy(path, query, cached.data)
+  }
 
   if (bodyLost) {
     // The server answered, and its answer did not finish arriving.

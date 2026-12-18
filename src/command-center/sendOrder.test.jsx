@@ -318,6 +318,45 @@ describe('the order writes are queued in', () => {
     expect(getOfflineState().pending).toBe(2)
   })
 
+  // The same, but it is My tasks being reopened that finds the route back: its list is read from
+  // the server before the flush, which then fails because the route has gone again. That list has
+  // neither the new title nor the new task, and must not replace the copy that has both.
+  test('a list read before a flush that fails does not replace the copy that shows the unsent edits', async () => {
+    const client = createApiClient('http://x', 'tok')
+    await seed(client)
+    const listUrl = global.fetch.mock.calls[0][0]
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(START))
+    let up = false
+    global.fetch = vi.fn((url, init) => {
+      if (init?.method === 'PATCH') {
+        return new Promise((resolve, reject) => {
+          init.signal.addEventListener('abort', () => reject(new DOMException('The operation was aborted.', 'AbortError')), { once: true })
+        })
+      }
+      if (!up) return Promise.reject(new TypeError('Failed to fetch'))
+      if (url === listUrl) return Promise.resolve(jsonResponse(200, { tasks: [TASK], total: 1 }))
+      return Promise.resolve(jsonResponse(200, { events: [], headId: 1, now: new Date().toISOString() }))
+    })
+    const titles = (data) => data.tasks.map((t) => t.title).sort()
+
+    const edit = client.updateTask(TASK.id, { title: 'A' })
+    await vi.advanceTimersByTimeAsync(2000)
+    await client.createTask({ title: 'Made offline' })
+
+    up = true
+    await vi.advanceTimersByTimeAsync(1000)
+    const reopened = client.listTasks(MY_TASKS_QUERY)
+    await vi.advanceTimersByTimeAsync(2000)
+    up = false
+    await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS)
+    await edit
+    expect(titles(await reopened)).toEqual(['A', 'Made offline'])
+    expect(titles(await client.listTasks(MY_TASKS_QUERY))).toEqual(['A', 'Made offline'])
+    expect(titles((await cacheGet(listUrl)).data)).toEqual(['A', 'Made offline'])
+    expect(getOfflineState().pending).toBe(2)
+  })
+
   // One edit too big to send, a write that is answered late, and a small edit queued behind that
   // write. The refusal of the big one is reported only once the small one has been sent, so
   // Discard, which drops what is left, cannot take an edit that was never tried.
