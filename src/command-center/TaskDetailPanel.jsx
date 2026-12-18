@@ -449,6 +449,18 @@ export default function TaskDetailPanel({ taskId, onClose, onChanged, onOpenTask
   // move what was pressed before the click lands (pointerPress.js).
   const subtaskPress = usePointerPress(addingSubtask)
   const addSubtaskRowRef = useRef(null)
+  // The header's height, for the panel's scroll padding (.task-panel in index.css): it wraps to two
+  // rows on a narrow phone, and a control scrolled to must stop below all of it. jsdom has no
+  // ResizeObserver.
+  const headerRef = useCallback((el) => {
+    const panel = el?.closest('.task-panel')
+    if (!el || !panel || typeof ResizeObserver === 'undefined') return undefined
+    const fit = () => panel.style.setProperty('--task-header', `${el.offsetHeight}px`)
+    fit()
+    const observer = new ResizeObserver(fit)
+    observer.observe(el, { box: 'border-box' })
+    return () => observer.disconnect()
+  }, [])
   useEffect(() => { setAddingSubtask(false); setSubtaskDraft(''); setSubtaskBusy(false) }, [taskId])
   // Each added subtask pushes the box down a row, so the panel scrolls to keep it in view while
   // a list is typed (and when it opens below the fold).
@@ -1013,10 +1025,12 @@ export default function TaskDetailPanel({ taskId, onClose, onChanged, onOpenTask
       role="dialog"
       aria-modal="true"
       aria-label="Task details"
+      className="task-panel"
       onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 0)}
       style={{
+        // top and scroll-padding-top are in .task-panel (src/index.css): under the top bar, or on
+        // a phone with the keyboard open, from the top of the screen.
         position: 'fixed',
-        top: 'calc(56px + var(--safe-top))',
         right: 0,
         bottom: 0,
         width: 560,
@@ -1028,9 +1042,9 @@ export default function TaskDetailPanel({ taskId, onClose, onChanged, onOpenTask
         overflowY: 'auto',
         boxSizing: 'border-box',
         // No top padding: the sticky header row brings its own, so it sits flush at the top.
-        // A control reached with Tab scrolls clear of that row instead of under it.
+        // A control reached with Tab scrolls clear of that row instead of under it
+        // (scroll-padding-top in .task-panel).
         padding: '0 28px 24px',
-        scrollPaddingTop: 72,
         display: 'flex',
         flexDirection: 'column',
         gap: 20,
@@ -1052,7 +1066,7 @@ export default function TaskDetailPanel({ taskId, onClose, onChanged, onOpenTask
               cannot all fit (a phone at 320px, a long agent name) they wrap under it and it never
               moves. The row sticks to the top while the panel scrolls, so the way out and Mark
               complete stay in reach. */}
-          <div className={scrolled ? 'task-panel-header is-scrolled' : 'task-panel-header'}>
+          <div ref={headerRef} className={scrolled ? 'task-panel-header is-scrolled' : 'task-panel-header'}>
             <button
               type="button"
               className={done ? 'panel-complete is-done' : 'panel-complete'}

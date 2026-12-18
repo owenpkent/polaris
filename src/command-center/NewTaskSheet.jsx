@@ -6,6 +6,7 @@ import AddDuePanel, { nextMondayIso } from './AddDuePanel'
 import { clearNewTaskDraft, readNewTaskDraft, writeNewTaskDraft } from './newTaskDraft'
 import { RepeatPicker } from './RepeatBuilder'
 import { followDate } from './recurrenceRules'
+import { isTextEntry } from '../keyboard'
 
 const FOCUSABLE = 'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled)'
 
@@ -15,6 +16,15 @@ function dateLabel(iso) {
   const day = d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })
   const time = dueTimeOnly(iso)
   return time ? `${day}, ${formatTime(time)}` : day
+}
+
+// The browser counts a field behind the stuck foot as visible, so focusing one does not scroll it
+// out. This does, clear of the foot by its scroll margin (--sheet-foot). Only a field that is typed
+// in: a button or a picker that moved under a finger would lose the press. jsdom has no scrollIntoView.
+function showClearOfFoot(e) {
+  const foot = e.currentTarget.querySelector('.sheet-foot')
+  if (!foot || !isTextEntry(e.target) || typeof e.target.scrollIntoView !== 'function') return
+  if (e.target.getBoundingClientRect().bottom > foot.getBoundingClientRect().top) e.target.scrollIntoView({ block: 'nearest' })
 }
 
 // A link shown as host and path; the full address is in the line's title.
@@ -171,6 +181,28 @@ export default function NewTaskSheet({ open, onClose, onCreate, projects = [], o
     return () => document.removeEventListener('keydown', handleKeyDown)
   }, [open, onClose, step, busy])
 
+  // The foot grows with an error in it, so its height is measured into --sheet-foot (plus 4px for
+  // an outward focus ring) and a field scrolled into view by focus stops clear of it
+  // (scroll-margin-bottom in index.css; 80px is the fallback). jsdom has no ResizeObserver.
+  const footRef = useRef(null)
+  const [errorScrolls, setErrorScrolls] = useState(false)
+  useEffect(() => {
+    const form = containerRef.current
+    const foot = footRef.current
+    if (!open || step !== 'form' || !form || !foot || typeof ResizeObserver === 'undefined') return undefined
+    const fit = () => {
+      form.style.setProperty('--sheet-foot', `${foot.offsetHeight + 4}px`)
+      // A refusal taller than its box scrolls on its own; it is reachable by Tab only then.
+      const note = foot.querySelector('[role="alert"]')
+      setErrorScrolls(!!note && note.scrollHeight > note.clientHeight)
+    }
+    fit()
+    // The border box, so the foot's padding changing (the keyboard going away) is seen too.
+    const observer = new ResizeObserver(fit)
+    observer.observe(foot, { box: 'border-box' })
+    return () => observer.disconnect()
+  }, [open, step, error])
+
   // The date step opens on the day already picked (or today), focused, so Enter keeps it.
   useEffect(() => {
     if (step === 'date') containerRef.current?.querySelector('[data-cal-focus]')?.focus()
@@ -282,8 +314,9 @@ export default function NewTaskSheet({ open, onClose, onCreate, projects = [], o
         role="dialog"
         aria-modal="true"
         aria-label="New task"
-        className={step === 'date' ? 'sheet sheet-cal' : 'sheet'}
+        className={step === 'date' ? 'sheet sheet-cal' : 'sheet sheet-has-foot'}
         onSubmit={submit}
+        onFocus={showClearOfFoot}
       >
         {step === 'date' ? (
           <>
@@ -384,11 +417,15 @@ export default function NewTaskSheet({ open, onClose, onCreate, projects = [], o
           <p className="field-label sheet-link" title={sourceUrl}>Link: {linkLabel(sourceUrl)}</p>
         )}
 
-        {error && <p className="sheet-error" role="alert">{error}</p>}
-
-        <div className="sheet-actions">
-          <button type="button" className="btn" onClick={cancel} disabled={busy}>Cancel</button>
-          <button type="submit" ref={createRef} className="btn btn-primary" disabled={busy || !title.trim()}>Create</button>
+        {/* Stuck to the bottom of the sheet (.sheet-foot), so Create stays in reach while the
+            fields scroll, and above the on-screen keyboard. The error is in it too, over the
+            buttons, so a refusal is never out of sight below the fold. */}
+        <div className="sheet-foot" ref={footRef}>
+          {error && <p className="sheet-error" role="alert" tabIndex={errorScrolls ? 0 : undefined}>{error}</p>}
+          <div className="sheet-actions">
+            <button type="button" className="btn" onClick={cancel} disabled={busy}>Cancel</button>
+            <button type="submit" ref={createRef} className="btn btn-primary" disabled={busy || !title.trim()}>Create</button>
+          </div>
         </div>
         </>
         )}

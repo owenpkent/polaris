@@ -242,3 +242,82 @@ describe('long words break and scrolled-to content clears the sticky bars', () =
     expect(px(bottom || '')).toBeGreaterThanOrEqual(64)
   })
 })
+
+// -- rule 8: with a phone's keyboard open, the room goes to what is being typed ---------------------
+// docs/phone-keyboard-and-system-bars.md. Bars that stick stop sticking, layers grow to the full
+// height, and room kept for hidden bars is given back; all of it only on a phone, only while
+// src/keyboard.js has written data-keyboard="open".
+
+describe('the keyboard-open layout on a phone', () => {
+  const rules = cssRules(css)
+  const open = (selector) => rules.filter((r) => r.selector.split(',').map((s) => s.trim()).includes(`html[data-keyboard='open'] ${selector}`))
+  const declared = (selector, prop) => open(selector).map((r) => decl(r.body, prop)).find(Boolean)
+
+  it('every keyboard-open rule sits inside a phone media query', () => {
+    let count = 0
+    for (let at = css.indexOf("html[data-keyboard='open']"); at !== -1; at = css.indexOf("html[data-keyboard='open']", at + 1)) {
+      count++
+      const block = css.lastIndexOf('@media', at)
+      expect(css.slice(block, block + 40), `keyboard-open rule at line ${lineOf(css, at)}`).toMatch(/@media \(max-width: 640px\)/)
+    }
+    expect(count).toBeGreaterThan(10)
+  })
+
+  it('the top bar stops sticking, and a strip the height of the status bar stays above every layer', () => {
+    expect(rules.find((r) => r.selector === '.topbar' && decl(r.body, 'position') === 'sticky')).toBeTruthy()
+    expect(declared('.topbar', 'position')).toBe('static')
+    expect(declared('body::before', 'position')).toBe('fixed')
+    expect(declared('body::before', 'height')).toBe('var(--safe-top)')
+    expect(declared('body::before', 'background')).toBe('var(--bg2)')
+    // Above the search (400), the highest layer it can open over.
+    expect(Number(declared('body::before', 'z-index'))).toBeGreaterThan(400)
+  })
+
+  it('scroll padding gives back the room of the stuck top bar and the hidden tab bar', () => {
+    const html = rules.find((r) => r.selector === "html[data-keyboard='open']")
+    expect(decl(html.body, 'scroll-padding-bottom')).toBe('16px')
+    expect(decl(html.body, 'scroll-padding-top')).toBe('calc(var(--safe-top) + 8px)')
+  })
+
+  it('the task panel starts at the status bar, and its header scrolls with it', () => {
+    expect(rules.find((r) => r.selector === '.task-panel' && /56px/.test(decl(r.body, 'top') || ''))).toBeTruthy()
+    expect(declared('.task-panel', 'top')).toBe('var(--safe-top)')
+    expect(declared('.task-panel-header', 'position')).toBe('relative')
+    expect(px(declared('.task-panel', 'scroll-padding-top') || '')).toBeLessThan(72)
+    // Room for a ring under a field brought up from behind the keyboard.
+    expect(px(declared('.task-panel', 'scroll-padding-bottom') || '')).toBeGreaterThanOrEqual(4)
+  })
+
+  it('a sheet may use the full height under the status bar, and its actions stay in reach', () => {
+    expect(declared('.sheet', 'max-height')).toBe('calc(100vh - var(--safe-top))')
+    const foot = rules.find((r) => r.selector === '.sheet-foot' && decl(r.body, 'position') === 'sticky')
+    expect(foot, 'the sheet foot sticks').toBeTruthy()
+    expect(decl(foot.body, 'bottom')).toBe('0')
+    expect(decl(foot.body, 'background')).toBe('var(--bg2)')
+    expect(decl(foot.body, 'border-top')).toBeTruthy()
+    // The foot carries the sheet's bottom padding, so it is not padded twice.
+    expect(rules.find((r) => r.selector === '.sheet.sheet-has-foot' && decl(r.body, 'padding-bottom') === '0')).toBeTruthy()
+    expect(rules.some((r) => r.selector === '.sheet-foot' && /safe-area-inset-bottom/.test(decl(r.body, 'padding-bottom') || ''))).toBe(true)
+  })
+
+  it('the date step keeps its own stuck foot and does not add a second', () => {
+    const source = readFileSync(join(srcDir, 'command-center', 'NewTaskSheet.jsx'), 'utf8')
+    expect(source.match(/className="sheet-foot"/g)).toHaveLength(1) // the form step's foot only
+    // The refusal is in the foot, over the buttons, so it is never below the fold.
+    expect(source).toMatch(/className="sheet-foot"[^>]*>\s*\{error && <p className="sheet-error" role="alert"/)
+    expect(source).toMatch(/step === 'date' \? 'sheet sheet-cal' : 'sheet sheet-has-foot'/)
+  })
+
+  it('the toast sits 16px above the bottom edge, where the tab bar was', () => {
+    expect(declared('.undo-toast-region', 'bottom')).toBe('16px')
+    expect(declared('.undo-toast-region', 'right')).toBe('16px')
+  })
+
+  it('the top bar and the task panel take their place from the stylesheet, not inline styles', () => {
+    const bar = readFileSync(join(srcDir, 'TopBar.jsx'), 'utf8')
+    expect(bar).not.toMatch(/position:\s*['"]sticky['"]/)
+    const panel = readFileSync(join(srcDir, 'command-center', 'TaskDetailPanel.jsx'), 'utf8')
+    expect(panel).not.toMatch(/top:\s*['"]calc\(56px/)
+    expect(panel).not.toMatch(/scrollPaddingTop/)
+  })
+})

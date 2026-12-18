@@ -29,6 +29,31 @@ export function isPhone(testInfo) {
   return testInfo.project.use.viewport.width < 640
 }
 
+// Simulates the Android app's on-screen keyboard: there the WebView itself gets shorter while the
+// keyboard is up (src/keyboard.js, docs/phone-keyboard-and-system-bars.md). Call it with a text
+// field already focused, since the page marks <html data-keyboard="open"> only when a text field
+// has focus AND the visible height has dropped by 150px or more from what it was before that field
+// had focus. The baseline is taken by the page before this call (it follows every resize with no
+// field focused), so the field is focused first and the window shortened second. The fixture's
+// clock runs at real speed, so keyboard.js's timers fire. Returns the size to give closeKeyboard.
+export async function openKeyboard(page, { height = 400 } = {}) {
+  expect(await page.evaluate(() => Boolean(document.activeElement && document.activeElement !== document.body)), 'focus a text field before opening the keyboard').toBe(true)
+  const before = page.viewportSize()
+  await page.setViewportSize({ width: before.width, height })
+  await expect(page.locator('html')).toHaveAttribute('data-keyboard', 'open')
+  // The page looks at the focused box once the height has held still for 300ms (SETTLE_MS).
+  await page.waitForTimeout(400)
+  page.__keyboardRestore = before
+  return before
+}
+
+// Puts the window back to the size openKeyboard found it at, and waits for the page to see the
+// keyboard go (the attribute is cleared 200ms after, SHOW_DELAY_MS).
+export async function closeKeyboard(page, size = page.__keyboardRestore) {
+  await page.setViewportSize(size)
+  await expect(page.locator('html')).not.toHaveAttribute('data-keyboard', 'open')
+}
+
 // The navigation for the project's layout: the always-visible sidebar on desktop, or on a phone
 // the drawer, opened from the top bar's menu button. Both list the views as buttons.
 export async function openNavigation(page, testInfo) {

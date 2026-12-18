@@ -27,6 +27,9 @@
 // stands, and this runs only for the keyboard coming up: a later change of height (a phone
 // browser's address bar while the owner scrolls) never pulls the page back to the box.
 
+// When the keyboard that was marked open goes away and a text field keeps focus, that field is
+// scrolled just clear of the bars that stick again (keepFocusedBoxClear), and only then.
+
 export const SHOW_DELAY_MS = 200
 // How long the visible height has to hold still after the keyboard comes up before the focused
 // box is looked at. The browser's own scroll follows the resize within about 50ms.
@@ -80,6 +83,47 @@ export function showFocusedBox(win = window) {
   return true
 }
 
+// The nearest ancestor that scrolls vertically (overflow-y auto or scroll, with more content than
+// room), or null. The page itself is not one: the window is checked on its own.
+function nearestVerticalScroller(el, win) {
+  const doc = win.document
+  for (let node = el.parentElement; node && node !== doc.body && node !== doc.documentElement; node = node.parentElement) {
+    const overflow = win.getComputedStyle(node).overflowY
+    if ((overflow === 'auto' || overflow === 'scroll') && node.scrollHeight > node.clientHeight) return node
+  }
+  return null
+}
+
+// The keyboard going away with a text field still focused (Android's Back puts it away and leaves
+// the focus). While it was up the top bar and the task panel's header did not stick, so a one-line
+// field could sit right under the panel's top; now the header sticks again and would cover it. The
+// scroll padding is the stuck header's height again, so a nearest scrollIntoView moves a covered
+// field just clear of it and leaves one already clear alone. Called right after the attribute is
+// cleared: scrollIntoView makes the browser apply the new styles first, so no frame is waited for.
+// A field the owner has scrolled wholly out of sight (reading later subtasks with Notes still
+// focused) is left where it is: dragging them back would undo the scroll. Out of sight means
+// outside the window, or outside the visible part of the box that scrolls it (the task panel moves
+// down when its bar comes back, so a field just above its top edge can still be inside the
+// window). A field inside that box but under the sticky header is in sight, and is scrolled clear.
+// Returns whether a field was looked at. jsdom has no scrollIntoView.
+export function keepFocusedBoxClear(win = window) {
+  const el = win.document.activeElement
+  if (!isTextEntry(el) || typeof el.scrollIntoView !== 'function') return false
+  const vv = win.visualViewport
+  const box = el.getBoundingClientRect()
+  let viewTop = vv?.offsetTop || 0
+  let viewBottom = viewTop + (vv ? vv.height : win.innerHeight)
+  const scroller = nearestVerticalScroller(el, win)
+  if (scroller) {
+    const rect = scroller.getBoundingClientRect()
+    viewTop = Math.max(viewTop, rect.top)
+    viewBottom = Math.min(viewBottom, rect.bottom)
+  }
+  if (box.bottom <= viewTop || box.top >= viewBottom) return false
+  el.scrollIntoView({ block: 'nearest' })
+  return true
+}
+
 // Starts watching and returns a function that stops it and clears the attribute.
 export function watchKeyboard(win = window) {
   const root = win.document.documentElement
@@ -126,7 +170,11 @@ export function watchKeyboard(win = window) {
     if (root.dataset.keyboard !== 'open' || showTimer !== null) return
     showTimer = win.setTimeout(() => {
       showTimer = null
-      setOpen(keyboardLooksOpen(baseline, win))
+      const open = keyboardLooksOpen(baseline, win)
+      setOpen(open)
+      // This timer only runs for a keyboard that was marked open, and only here is it marked closed,
+      // so no other change of height (an address bar) reaches the scroll.
+      if (!open) keepFocusedBoxClear(win)
     }, SHOW_DELAY_MS)
   }
 

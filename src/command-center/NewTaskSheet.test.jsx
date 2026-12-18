@@ -313,6 +313,60 @@ describe('NewTaskSheet', () => {
     expect(screen.getByRole('button', { name: 'Create' }).hasAttribute('disabled')).toBe(false)
   })
 
+  test('the error of a failed create is in the stuck foot with the buttons, not in the scrolling fields', async () => {
+    const { onCreate, container } = renderSheet()
+    onCreate.mockRejectedValueOnce(new Error('Server away'))
+    fireEvent.change(screen.getByRole('textbox', { name: 'New task name' }), { target: { value: 'x' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }))
+    const alert = await screen.findByRole('alert')
+    const foot = container.querySelector('.sheet-foot')
+    expect(foot.contains(alert)).toBe(true)
+    expect(foot.contains(screen.getByRole('button', { name: 'Create' }))).toBe(true)
+    expect(foot.contains(screen.getByRole('button', { name: 'Cancel' }))).toBe(true)
+    // Over the buttons.
+    expect(alert.compareDocumentPosition(screen.getByRole('button', { name: 'Cancel' })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  describe('the foot measuring', () => {
+    let observe
+    let heights
+    const realRO = globalThis.ResizeObserver
+
+    beforeEach(() => {
+      observe = vi.fn()
+      heights = { scroll: 0, client: 0 }
+      globalThis.ResizeObserver = class { constructor() {} observe(...a) { observe(...a) } disconnect() {} }
+      vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockImplementation(() => heights.scroll)
+      vi.spyOn(Element.prototype, 'clientHeight', 'get').mockImplementation(() => heights.client)
+    })
+
+    afterEach(() => {
+      globalThis.ResizeObserver = realRO
+      vi.restoreAllMocks()
+    })
+
+    test('watches the foot by its border box, so its padding changing is seen', () => {
+      const { container } = renderSheet()
+      expect(observe).toHaveBeenCalledWith(container.querySelector('.sheet-foot'), { box: 'border-box' })
+    })
+
+    test('a refusal can be focused only while it scrolls', async () => {
+      heights = { scroll: 400, client: 200 }
+      const { onCreate } = renderSheet()
+      onCreate.mockRejectedValueOnce(new Error('A very long refusal'))
+      fireEvent.change(screen.getByRole('textbox', { name: 'New task name' }), { target: { value: 'x' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Create' }))
+      const alert = await screen.findByRole('alert')
+      await waitFor(() => expect(alert.getAttribute('tabindex')).toBe('0'))
+
+      heights = { scroll: 100, client: 100 }
+      onCreate.mockRejectedValueOnce(new Error('Short'))
+      fireEvent.click(screen.getByRole('button', { name: 'Create' }))
+      await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('Short'))
+      await waitFor(() => expect(screen.getByRole('alert').hasAttribute('tabindex')).toBe(false))
+    })
+  })
+
   test('Esc, Cancel, and the backdrop close it', () => {
     const { onClose, container } = renderSheet()
     fireEvent.keyDown(document, { key: 'Escape' })

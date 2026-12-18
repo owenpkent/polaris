@@ -659,6 +659,9 @@ kbd { color: var(--t1); }
 /* The top bar (TopBar.jsx): 56px of bar, below the status bar inside the Android app, where the
    page runs edge to edge and --safe-top is the bar's height (0 in a browser). */
 .topbar { height: calc(56px + var(--safe-top)); min-height: calc(56px + var(--safe-top)); padding: var(--safe-top) 1rem 0; }
+/* Stuck to the top of the page. While a phone's keyboard is open it is not (the keyboard-open block
+   under .fab below): it scrolls away with the page and the room goes to what is being typed. */
+.topbar { position: sticky; top: 0; z-index: 50; }
 /* At 320px the bar holds the menu button, the title, and up to three icons (update, search,
    theme), and "Checklists" needs every pixel of what is left. The bar's side padding and the gaps
    around the title close up below 360px and are whole from there on, so a phone of an ordinary
@@ -670,6 +673,8 @@ kbd { color: var(--t1); }
 }
 .topbar-actions { display: flex; align-items: center; margin-left: auto; gap: 0.5rem; }
 .app-content { flex: 1; min-width: 0; }
+/* The connect screen's form (NotConnected.jsx). */
+.not-connected { padding-top: 3rem; }
 .app-sidebar {
   position: sticky;
   top: 0;
@@ -1674,6 +1679,9 @@ body.is-reordering { overflow-anchor: none; }
    unchanged, so Close still comes last in the tab cycle. The row bleeds over the panel's 28px side
    padding so its background covers what scrolls under it, and draws its bottom line only once
    something has (`is-scrolled`). */
+/* A control scrolled to clears the stuck header, whose height TaskDetailPanel.jsx measures into
+   --task-header (it wraps to two rows at 320px); 64px is its height on one row. */
+.task-panel { top: calc(56px + var(--safe-top)); scroll-padding-top: calc(var(--task-header, 64px) + 8px); }
 .task-panel-header {
   position: sticky;
   top: 0;
@@ -2345,6 +2353,51 @@ body.is-reordering { overflow-anchor: none; }
   html[data-keyboard='open'] .bottom-nav,
   html[data-keyboard='open'] .fab { display: none; }
   html[data-keyboard='open'] .inline-add-row { scroll-margin-bottom: 16px; }
+
+  /* The rest of the keyboard-open layout (docs/phone-keyboard-and-system-bars.md). With about 400px
+     left above the keyboard, everything above it belongs to what is being typed: bars that stick
+     stop sticking and scroll with the page, layers grow to the full height, and the room kept for
+     bars that are not there is given back. Nothing here applies with the keyboard closed. */
+  /* Scrolled-to content needs no room for a stuck top bar or the hidden tab bar; --safe-top still
+     keeps it clear of the status bar the Android app draws over the page. */
+  html[data-keyboard='open'] { scroll-padding-top: calc(var(--safe-top) + 8px); scroll-padding-bottom: 16px; }
+  /* The top bar takes the same room in the page and scrolls away with it. */
+  html[data-keyboard='open'] .topbar { position: static; }
+  /* In the Android app on a current WebView the page runs under the status bar, and the top bar's
+     own --safe-top padding is what backs its icons. With the bar scrolled away, a strip of the same
+     height and colour stays at the very top, above every layer (the highest is the search, 400).
+     --safe-top is 0 in a browser, so there it has no height. */
+  html[data-keyboard='open'] body::before {
+    content: '';
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: var(--safe-top);
+    background: var(--bg2);
+    z-index: 500;
+    pointer-events: none;
+  }
+  /* The task panel starts at the top of the screen, over the top bar, and its header (Mark
+     complete, Close) scrolls with it instead of staying stuck. It stays positioned, so Close keeps
+     its place at the header's corner. */
+  html[data-keyboard='open'] .task-panel,
+  html[data-keyboard='open'] .chat-panel { top: var(--safe-top); }
+  /* The room at the bottom is for the focused field's ring. With none, the WebView's own scroll to
+     a field cut off by the keyboard stops a pixel short, and the field's bottom edge stays hidden. */
+  html[data-keyboard='open'] .task-panel { scroll-padding-top: 8px; scroll-padding-bottom: 8px; }
+  html[data-keyboard='open'] .task-panel-header { position: relative; }
+  /* A sheet may use all the height under the status bar, and gives back some of its top room. */
+  html[data-keyboard='open'] .sheet,
+  html[data-keyboard='open'] .sheet.due-sheet { max-height: calc(100vh - var(--safe-top)); }
+  html[data-keyboard='open'] .sheet:not(.due-sheet) { padding-top: 12px; }
+  html[data-keyboard='open'] .sheet-header { margin-bottom: 8px; }
+  /* Toasts sit above the tab bar and left of the New task button, neither of which is there. */
+  html[data-keyboard='open'] .undo-toast-region { right: 16px; bottom: 16px; }
+  /* A dialog gets the height there is, and less padding around its words. */
+  html[data-keyboard='open'] .modal { max-height: 100%; padding: 1rem; }
+  html[data-keyboard='open'] .not-connected { padding-top: 0.5rem; }
+  html[data-keyboard='open'] .search-backdrop { padding-top: calc(0.5rem + var(--safe-top)); }
 }
 
 /* Completed toast (src/UndoToast.jsx). Centred near the bottom on a desktop; under 640px it sits
@@ -2523,6 +2576,36 @@ body.is-reordering { overflow-anchor: none; }
 }
 .sheet-actions { display: flex; gap: 10px; margin-top: 4px; }
 .sheet-actions .btn { flex: 1 1 0; justify-content: center; }
+/* The New task sheet's Cancel and Create (NewTaskSheet.jsx) stick to the bottom of the sheet while
+   its fields scroll, so Create is always in reach, above the on-screen keyboard too. It follows
+   .add-due-foot below: a top line and the sheet's own background, so nothing shows through. The
+   sheet gives up its bottom padding (.sheet-has-foot) and the foot carries it, safe area included,
+   so nothing is padded twice. The date step has its own stuck foot and does not use this. */
+.sheet.sheet-has-foot { padding-bottom: 0; }
+.sheet-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  margin: 4px -20px 0;
+  padding: 12px 20px 20px;
+  border-top: 1px solid var(--bd);
+  background: var(--bg2);
+}
+/* The foot holds an error line over the buttons when a create is refused, so the reason is never
+   below the fold. The words wrap and are never shortened; a very long message scrolls inside its
+   own box (40vh at most) so the buttons stay on the sheet. */
+.sheet-foot .sheet-error { margin: 0; max-height: 40vh; overflow-y: auto; overflow-wrap: anywhere; }
+/* It takes focus (NewTaskSheet.jsx) only when it scrolls, so a keyboard reads the rest; it touches
+   the foot's edges, so its ring is drawn inside. */
+.sheet-foot .sheet-error:focus-visible { outline-offset: -2px; }
+.sheet-foot .sheet-actions { margin-top: 0; }
+/* A field or a button scrolled into view by focus stops clear of the foot: its height, measured into
+   --sheet-foot by NewTaskSheet.jsx (error line included, and 4px for a ring); 80px is 12px, a 44px
+   button, 20px, and a ring before it is measured. */
+.sheet-has-foot > :not(.sheet-foot) :is(input, textarea, select, button) { scroll-margin-bottom: var(--sheet-foot, 80px); }
 .sheet-error { margin: 0 0 12px; font-size: 0.875rem; color: var(--red); }
 
 /* "When is it due?" (AddDuePanel.jsx): the step after a new task's title, in a popover on a
@@ -2895,6 +2978,16 @@ body.is-reordering { overflow-anchor: none; }
   /* The sheet's 20px sides and 1px borders leave 278px at 320px wide; the month reaches into
      them for the 308px seven 44px days need. */
   .sheet-cal .cal { margin: 0 -15px; }
+  .sheet-foot { padding-bottom: calc(20px + env(safe-area-inset-bottom)); }
+  .sheet-has-foot > :not(.sheet-foot) :is(input, textarea, select, button) { scroll-margin-bottom: var(--sheet-foot, calc(80px + env(safe-area-inset-bottom))); }
+  /* With the keyboard up there is no navigation bar under the sheet, so the foot is tighter. */
+  html[data-keyboard='open'] .sheet-foot { padding-bottom: 12px; }
+  /* A long refusal stays while the owner goes back to fix a field, so it may take only what is left
+     of a short screen once the tallest field shows whole: 80px of notes and its ring (4px each
+     side), and the rest of the foot (79px: line, padding, gap, and a 44px button), 8px spare. It
+     keeps a line and a half whatever is left, and scrolls inside its box as before. */
+  html[data-keyboard='open'] .sheet-foot .sheet-error { max-height: min(40vh, max(32px, calc(100vh - var(--safe-top) - 175px))); }
+  html[data-keyboard='open'] .sheet-has-foot > :not(.sheet-foot) :is(input, textarea, select, button) { scroll-margin-bottom: var(--sheet-foot, 72px); }
 }
 
 @media (prefers-reduced-motion: reduce) {
