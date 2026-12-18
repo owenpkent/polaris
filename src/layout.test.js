@@ -302,7 +302,7 @@ describe('the keyboard-open layout on a phone', () => {
     const source = readFileSync(join(srcDir, 'command-center', 'NewTaskSheet.jsx'), 'utf8')
     expect(source.match(/className="sheet-foot"/g)).toHaveLength(1) // the form step's foot only
     // The refusal is in the foot, over the buttons, so it is never below the fold.
-    expect(source).toMatch(/className="sheet-foot"[^>]*>\s*\{error && <p className="sheet-error" role="alert">/)
+    expect(source).toMatch(/className="sheet-foot"[^>]*>\s*\{error && <p className="sheet-error" role="alert"/)
     expect(source).toMatch(/step === 'date' \? 'sheet sheet-cal' : 'sheet sheet-has-foot'/)
   })
 

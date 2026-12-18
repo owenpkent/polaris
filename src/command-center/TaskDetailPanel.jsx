@@ -458,7 +458,7 @@ export default function TaskDetailPanel({ taskId, onClose, onChanged, onOpenTask
     const fit = () => panel.style.setProperty('--task-header', `${el.offsetHeight}px`)
     fit()
     const observer = new ResizeObserver(fit)
-    observer.observe(el)
+    observer.observe(el, { box: 'border-box' })
     return () => observer.disconnect()
   }, [])
   useEffect(() => { setAddingSubtask(false); setSubtaskDraft(''); setSubtaskBusy(false) }, [taskId])

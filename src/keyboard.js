@@ -89,10 +89,17 @@ export function showFocusedBox(win = window) {
 // scroll padding is the stuck header's height again, so a nearest scrollIntoView moves a covered
 // field just clear of it and leaves one already clear alone. Called right after the attribute is
 // cleared: scrollIntoView makes the browser apply the new styles first, so no frame is waited for.
-// Returns whether a field was looked at. jsdom has no scrollIntoView.
+// A field the owner has scrolled wholly out of sight (reading later subtasks with Notes still
+// focused) is left where it is: dragging them back would undo the scroll. Returns whether a field
+// was looked at. jsdom has no scrollIntoView.
 export function keepFocusedBoxClear(win = window) {
   const el = win.document.activeElement
   if (!isTextEntry(el) || typeof el.scrollIntoView !== 'function') return false
+  const vv = win.visualViewport
+  const box = el.getBoundingClientRect()
+  const viewTop = vv?.offsetTop || 0
+  const viewBottom = viewTop + (vv ? vv.height : win.innerHeight)
+  if (box.bottom <= viewTop || box.top >= viewBottom) return false
   el.scrollIntoView({ block: 'nearest' })
   return true
 }

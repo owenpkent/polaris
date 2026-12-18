@@ -172,16 +172,23 @@ export default function NewTaskSheet({ open, onClose, onCreate, projects = [], o
   // an outward focus ring) and a field scrolled into view by focus stops clear of it
   // (scroll-margin-bottom in index.css; 80px is the fallback). jsdom has no ResizeObserver.
   const footRef = useRef(null)
+  const [errorScrolls, setErrorScrolls] = useState(false)
   useEffect(() => {
     const form = containerRef.current
     const foot = footRef.current
     if (!open || step !== 'form' || !form || !foot || typeof ResizeObserver === 'undefined') return undefined
-    const fit = () => form.style.setProperty('--sheet-foot', `${foot.offsetHeight + 4}px`)
+    const fit = () => {
+      form.style.setProperty('--sheet-foot', `${foot.offsetHeight + 4}px`)
+      // A refusal taller than its box scrolls on its own; it is reachable by Tab only then.
+      const note = foot.querySelector('[role="alert"]')
+      setErrorScrolls(!!note && note.scrollHeight > note.clientHeight)
+    }
     fit()
+    // The border box, so the foot's padding changing (the keyboard going away) is seen too.
     const observer = new ResizeObserver(fit)
-    observer.observe(foot)
+    observer.observe(foot, { box: 'border-box' })
     return () => observer.disconnect()
-  }, [open, step])
+  }, [open, step, error])
 
   // The date step opens on the day already picked (or today), focused, so Enter keeps it.
   useEffect(() => {
@@ -400,7 +407,7 @@ export default function NewTaskSheet({ open, onClose, onCreate, projects = [], o
             fields scroll, and above the on-screen keyboard. The error is in it too, over the
             buttons, so a refusal is never out of sight below the fold. */}
         <div className="sheet-foot" ref={footRef}>
-          {error && <p className="sheet-error" role="alert">{error}</p>}
+          {error && <p className="sheet-error" role="alert" tabIndex={errorScrolls ? 0 : undefined}>{error}</p>}
           <div className="sheet-actions">
             <button type="button" className="btn" onClick={cancel} disabled={busy}>Cancel</button>
             <button type="submit" ref={createRef} className="btn btn-primary" disabled={busy || !title.trim()}>Create</button>

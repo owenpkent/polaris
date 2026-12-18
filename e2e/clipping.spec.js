@@ -1299,6 +1299,66 @@ test.describe('a refused New task keeps its reason in sight', { tag: ['@a11y', '
     }).toBe(true)
     await closeKeyboard(page)
   })
+
+  // The foot's bottom padding grows when the keyboard goes (12px to 20px plus the safe area) while
+  // its content stays the same size, so the measure has to follow the border box.
+  test('after the keyboard goes, the fields keep clear of the foot as it is then', async ({ page }, testInfo) => {
+    test.skip(!isPhone(testInfo), 'the sheet is a phone layout')
+    await refuseCreates(page)
+    await openView(page)
+    await page.getByRole('button', { name: 'New task' }).click()
+    const sheet = page.getByRole('dialog', { name: 'New task' })
+    const title = sheet.getByRole('textbox', { name: 'New task name' })
+    await title.fill('Book the van service')
+    await title.focus()
+    await openKeyboard(page)
+    await sheet.getByRole('button', { name: 'Create', exact: true }).dispatchEvent('click')
+    await expect(sheet.getByRole('alert')).toBeVisible()
+    await closeKeyboard(page)
+    await expect.poll(async () => sheet.getByRole('button', { name: 'Create', exact: true }).evaluate((create) => {
+      const foot = create.parentElement.parentElement
+      const form = foot.parentElement
+      const margin = parseFloat(form.style.getPropertyValue('--sheet-foot'))
+      return margin - (foot.offsetHeight + 4)
+    }), { message: '--sheet-foot is smaller than the foot and a ring' }).toBeGreaterThanOrEqual(0)
+  })
+
+  // A refusal taller than 40vh scrolls inside its own box. Tab must reach it, or the last lines
+  // cannot be read by a keyboard where scrollers are not focusable.
+  test('a refusal taller than its box can be focused and scrolled to its last line', async ({ page }, testInfo) => {
+    test.skip(!isPhone(testInfo), 'the sheet is a phone layout')
+    await refuseCreates(page)
+    await openView(page)
+    await page.getByRole('button', { name: 'New task' }).click()
+    const sheet = page.getByRole('dialog', { name: 'New task' })
+    const title = sheet.getByRole('textbox', { name: 'New task name' })
+    await title.fill('Book the van service')
+    await title.focus()
+    // A short window makes 40vh small, so the refusal overflows its box.
+    await openKeyboard(page, { height: 320 })
+    await sheet.getByRole('button', { name: 'Create', exact: true }).dispatchEvent('click')
+    const alert = sheet.getByRole('alert')
+    await expect(alert).toBeVisible()
+    await expect.poll(() => alert.evaluate((el) => el.scrollHeight > el.clientHeight), { message: 'the refusal does not overflow its box' }).toBe(true)
+    await expect(alert).toHaveAttribute('tabindex', '0')
+
+    // By the keyboard, as its user gets there: it is the stop before Cancel.
+    await sheet.getByRole('button', { name: 'Cancel' }).focus()
+    await page.keyboard.press('Shift+Tab')
+    await expect(alert).toBeFocused()
+    await page.keyboard.press('End')
+    await expect.poll(() => alert.evaluate((el) => el.scrollTop + el.clientHeight >= el.scrollHeight - 1), { message: 'the last line is not reached' }).toBe(true)
+    // Its ring shows, and is drawn inside, so its own scrolling box does not clip it. (This window
+    // is shorter than a phone with a keyboard leaves, to make the refusal overflow, so the rest of
+    // the sheet is not checked here: the tests above do that at the real height.)
+    const ring = await alert.evaluate((el) => {
+      const style = getComputedStyle(el)
+      return { shown: style.outlineStyle !== 'none' && parseFloat(style.outlineWidth) > 0, offset: parseFloat(style.outlineOffset) }
+    })
+    expect(ring.shown, 'the focused refusal shows no ring').toBe(true)
+    expect(ring.offset, 'the ring of the focused refusal is outside its scrolling box').toBeLessThan(0)
+    await closeKeyboard(page)
+  })
 })
 
 // With the keyboard up the task panel's header does not stick, so a one-line field can sit right
@@ -1331,5 +1391,42 @@ test.describe('putting the keyboard away keeps the focused field clear of the he
       const head = await header.boundingBox()
       return box.y - (head.y + head.height)
     }, { message: 'the Notes box is still under the header' }).toBeGreaterThanOrEqual(-0.5)
+  })
+
+  // Notes keeps focus while the owner scrolls down to read later subtasks; Back then puts the
+  // keyboard away, and the reader must stay where they are, not be taken back up to Notes.
+  test('a field scrolled out of sight is left there', async ({ page, request }, testInfo) => {
+    test.skip(!isPhone(testInfo), 'the keyboard layout is for a phone')
+    const headers = { Authorization: `Bearer ${TOKEN}` }
+    const title = await createTask(request, testInfo, 'keyboard long panel')
+    const parent = (await (await request.get('/api/tasks', { headers })).json()).tasks.find((t) => t.title === title)
+    for (let i = 1; i <= 25; i += 1) {
+      const res = await request.post('/api/tasks', { headers, data: { title: `Subtask ${i} of ${title}`, parentId: parent.id } })
+      expect(res.ok()).toBeTruthy()
+    }
+    await openView(page)
+    await openTask(page, title)
+    const panel = page.getByRole('dialog', { name: 'Task details' })
+    const notes = panel.getByRole('textbox', { name: 'Notes' })
+    await notes.focus()
+    await openKeyboard(page)
+    // Well down the list, but not at its end: the panel gets taller when the keyboard goes, and
+    // from the end the browser itself would move the list to fit, which is not what is tested.
+    await panel.evaluate((el) => { el.scrollTop = 900 })
+    expect(await panel.evaluate((el) => el.scrollHeight - el.scrollTop), 'the list is too short to stay put when the panel grows').toBeGreaterThan(1200)
+    await expect.poll(async () => {
+      const box = await notes.boundingBox()
+      const top = (await panel.boundingBox()).y
+      return box.y + box.height < top
+    }, { message: 'the Notes box is still in view after scrolling down' }).toBe(true)
+    await expect(notes).toBeFocused()
+    const before = await panel.evaluate((el) => el.scrollTop)
+
+    await closeKeyboard(page)
+    // Give the close timer's scroll its chance to run (SHOW_DELAY_MS has passed; allow a frame).
+    await page.waitForTimeout(300)
+    const box = await notes.boundingBox()
+    expect(box.y + box.height, 'the Notes box was brought back into view').toBeLessThan((await panel.boundingBox()).y)
+    expect(Math.abs((await panel.evaluate((el) => el.scrollTop)) - before), 'the list moved when the keyboard went').toBeLessThanOrEqual(2)
   })
 })

@@ -251,7 +251,8 @@ describe('watchKeyboard', () => {
     resizeViewport(860)
     vi.advanceTimersByTime(SETTLE_MS * 3)
     expect(isOpen()).toBe(false)
-    expect(input.scrollIntoView).toHaveBeenCalledTimes(1) // the close one, as above
+    // Below the page's whole height, so wholly out of sight: the close does not bring it back.
+    expect(input.scrollIntoView).not.toHaveBeenCalled()
   })
 
   test('focus that has moved to another field by then: that field is the one shown whole', () => {
@@ -349,6 +350,24 @@ describe('watchKeyboard', () => {
     button.focus()
     expect(keepFocusedBoxClear()).toBe(false)
     expect(button.scrollIntoView).not.toHaveBeenCalled()
+  })
+
+  test('a focused field the owner has scrolled wholly out of sight is not dragged back when the keyboard goes', () => {
+    const above = placedField({ top: -1500 })
+    above.focus()
+    expect(keepFocusedBoxClear()).toBe(false)
+    expect(above.scrollIntoView).not.toHaveBeenCalled()
+
+    const below = placedField({ top: 2000 })
+    below.focus()
+    expect(keepFocusedBoxClear()).toBe(false)
+    expect(below.scrollIntoView).not.toHaveBeenCalled()
+
+    // Under the sticky header counts as in view: that is the case this call is for.
+    const underHeader = placedField({ top: -20 })
+    underHeader.focus()
+    expect(keepFocusedBoxClear()).toBe(true)
+    expect(underHeader.scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' })
   })
 
   test('stopping drops the look that was still to come', () => {

@@ -2596,6 +2596,9 @@ body.is-reordering { overflow-anchor: none; }
    below the fold. The words wrap and are never shortened; a very long message scrolls inside its
    own box (40vh at most) so the buttons stay on the sheet. */
 .sheet-foot .sheet-error { margin: 0; max-height: 40vh; overflow-y: auto; overflow-wrap: anywhere; }
+/* It takes focus (NewTaskSheet.jsx) only when it scrolls, so a keyboard reads the rest; it touches
+   the foot's edges, so its ring is drawn inside. */
+.sheet-foot .sheet-error:focus-visible { outline-offset: -2px; }
 .sheet-foot .sheet-actions { margin-top: 0; }
 /* A field or a button scrolled into view by focus stops clear of the foot: its height, measured into
    --sheet-foot by NewTaskSheet.jsx (error line included, and 4px for a ring); 80px is 12px, a 44px

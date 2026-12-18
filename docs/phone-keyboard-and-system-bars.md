@@ -187,7 +187,13 @@ was marked open, never for an address bar's change of height) src/keyboard.js ca
 `scrollIntoView({ block: 'nearest' })` on the focused text field (`keepFocusedBoxClear`). The
 scroll padding is the stuck header's height again by then, so a covered box moves just clear of it
 and a box already clear stays put. It runs straight after the attribute is cleared, without
-waiting for a frame, because scrollIntoView makes the browser apply the new styles first.
+waiting for a frame, because scrollIntoView makes the browser apply the new styles first. A field
+the owner has scrolled wholly out of sight (Notes still focused while they read later subtasks) is
+left where it is, so putting the keyboard away never drags them back up.
+
+A refusal in the New task sheet's foot that is taller than 40vh scrolls inside its own box. While it
+overflows it takes `tabindex="0"` (and an inside focus ring), so a keyboard can reach and scroll to
+its last lines even in a browser that does not make scrollers focusable.
 
 ## Sources
 
