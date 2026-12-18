@@ -4,7 +4,7 @@
 
 import { cacheGet, cachePut } from './offlineCache'
 import { getOfflineState, markOffline, markOnline } from './offlineStatus'
-import { LOCAL_ORIGIN, beginSend, captureBase, connectionOrigin, deviceId, endSend, flushOutbox, holdsTaskData, markArrived, newOpId, newTaskId, nextCachedPosition, pendingEdits, queueOfflineWrite, showPendingOver } from './outbox'
+import { LOCAL_ORIGIN, beginSend, captureBase, connectionOrigin, deviceId, endSend, flushOutbox, holdsTaskData, markArrived, newOpId, newTaskId, nextCachedPosition, pendingEdits, queueOfflineWrite, showPendingOver, unansweredEdits } from './outbox'
 import { noteServerTime } from './serverClock'
 import { isNativeApp } from './nativeApp'
 import { notifyTaskChanges } from './taskChanges'
@@ -138,7 +138,7 @@ async function request(baseUrl, token, path, options = {}) {
 // another has to be in the queue before the one in front of it counts as done.
 async function send(baseUrl, token, path, options = {}) {
   const ticket = (options.method || 'GET') !== 'GET' && options.offline && !options.local
-    ? beginSend({ origin: connectionOrigin(baseUrl), taskId: options.offline.taskId, kind: options.offline.kind, opId: options.offline.opId })
+    ? beginSend({ origin: connectionOrigin(baseUrl), taskId: options.offline.taskId, kind: options.offline.kind, opId: options.offline.opId, body: options.offline.body })
     : null
   try {
     return await sendOnce(ticket, baseUrl, token, path, options)
@@ -247,7 +247,7 @@ async function sendOnce(ticket, baseUrl, token, path, { method = 'GET', body, qu
     }
   }
   // This write has its answer, so a flush must not wait for it (it may be the one flushing).
-  markArrived(ticket)
+  markArrived(ticket, { queued: savedUnheard, landed: response.ok && !savedUnheard })
   let unsent = false
   let waiting = []
   const showsTasks = cacheable && response.ok && holdsTaskData(data)
@@ -348,7 +348,8 @@ export function createApiClient(baseUrl, token, { local = false } = {}) {
   // the query, not the body: a daemon from before this ignores it there, and refuses a body field.
   const edit = (path, taskId, kind, method, body) => {
     const ident = { opId: newOpId(), deviceId: deviceId() }
-    return call(path, { method, body, query: ident, offline: { kind, taskId, opId: ident.opId, body } })
+    const after = unansweredEdits(baseUrl, taskId).join(',')
+    return call(path, { method, body, query: { ...ident, after }, offline: { kind, taskId, opId: ident.opId, body } })
   }
 
   return {

@@ -147,9 +147,9 @@ function replay(store, init, results) {
 }
 
 // What rest.ts does with an edit: the op id and device in the query name the change it makes.
-function liveEdit(store, url, taskId, write) {
+function liveEdit(store, url, taskId, write, set = ['priority']) {
   const q = new URL(url).searchParams
-  return applyOnlineOnce(store, { opId: q.get('opId'), deviceId: q.get('deviceId') }, () => { const t = write(taskId); return { task: t, value: t } }, (id) => store.requireTask(id), { edit: true })
+  return applyOnlineOnce(store, { opId: q.get('opId'), deviceId: q.get('deviceId'), after: q.get('after')?.split(',') }, () => { const t = write(taskId); return { task: t, value: t, set } }, (id) => store.requireTask(id))
 }
 
 describe('a create the server saved, whose answer was lost', () => {
@@ -251,7 +251,7 @@ describe('a live save and a queued one to the same field', () => {
   // Low is sent at +1s and High at +2s. The server takes Low at +3s, and High fails without
   // reaching it. `highFailsAt` is before or after Low is answered; `between` is another device.
   // `lowBody: false` sends the status for Low and never its body, so its answer is lost.
-  async function lowThenHigh({ highFailsAt, between, high = { priority: 'high' }, lowBody = true, flushAt = 5000 }) {
+  async function lowThenHigh({ highFailsAt, between, high = { priority: 'high' }, lowBody = true, flushAt = 5000, oldServer = false, since }) {
     vi.useFakeTimers()
     vi.setSystemTime(START - 60000)
     const store = openStore(':memory:', { now: () => new Date().toISOString() })
@@ -269,11 +269,18 @@ describe('a live save and a queued one to the same field', () => {
         patches += 1
         if (patches > 1) return later(highFailsAt, () => { throw new TypeError('Failed to fetch') })
         return later(3000, () => {
-          const body = { task: liveEdit(store, url, task.id, (id) => store.updateTask(id, JSON.parse(init.body), 'human')) }
+          const write = (id) => store.updateTask(id, JSON.parse(init.body), 'human')
+          const body = { task: oldServer ? write(task.id) : liveEdit(store, url, task.id, write) }
           return lowBody ? jsonResponse(200, body) : { ok: true, status: 200, text: () => hang(init) }
         })
       }
-      if (url === 'http://x/api/outbox') return replay(store, init, results)
+      if (url === 'http://x/api/outbox') {
+        if (oldServer && JSON.parse(init.body).ops.some((o) => 'after' in o)) {
+          return Promise.resolve(jsonResponse(400, { error: { code: 'ValidationError', message: 'ops.0: Unrecognized key: "after"' } }))
+        }
+        // It takes a moment to get there, as it does on a network.
+        return new Promise((resolve) => { setTimeout(() => resolve(replay(store, init, results)), 20) })
+      }
       return Promise.resolve(jsonResponse(200, { events: [], headId: 1, now: new Date().toISOString() }))
     })
     const at = (ms) => vi.advanceTimersByTimeAsync(START + ms - Date.now())
@@ -285,9 +292,15 @@ describe('a live save and a queued one to the same field', () => {
       await at(2500)
       store.updateTask(task.id, between, 'human')
     }
+    if (since) {
+      await at(flushAt - 500)
+      store.updateTask(task.id, since, 'human')
+    }
     await at(flushAt)
     await Promise.all([low, second])
-    await flushOutbox('http://x', 'tok')
+    const flushed = flushOutbox('http://x', 'tok')
+    await vi.advanceTimersByTimeAsync(100)
+    await flushed
     return { store, id: task.id, results }
   }
 
@@ -305,6 +318,59 @@ describe('a live save and a queued one to the same field', () => {
     expect(results.map((r) => r.status)).toEqual(['duplicate', 'applied'])
     expect(store.requireTask(id).priority).toBe('high')
     expect(conflictsOf(store, id)).toHaveLength(0)
+  })
+
+  // A server from before edits had an identity reads Low as somebody else's change, and refuses to
+  // be told otherwise. High still stands, and what it replaced is on the record.
+  test.each([
+    ['High fails after Low is answered', { highFailsAt: 4000 }],
+    ['High fails before Low is answered', { highFailsAt: 2200 }],
+    ["the body of Low's answer is lost", { highFailsAt: 4000, lowBody: false, flushAt: 18000 }],
+  ])('with an older server the later one stands too: %s', async (_name, timing) => {
+    const { store, id } = await lowThenHigh({ ...timing, oldServer: true })
+    expect(store.requireTask(id).priority).toBe('high')
+    expect(conflictsOf(store, id).map((e) => e.payload.discarded)).toEqual(['low'])
+  })
+
+  test('with an older server a change made on another device since still wins', async () => {
+    const { store, id } = await lowThenHigh({ highFailsAt: 4000, flushAt: 9000, since: { priority: 'medium' }, oldServer: true })
+    expect(store.requireTask(id).priority).toBe('medium')
+    expect(conflictsOf(store, id)).toHaveLength(1)
+  })
+
+  // None, Low, and back to None. Low never reaches the server. None does, finds None there, and
+  // its answer is lost, so both are queued. None is the last thing the owner chose.
+  test('going back to the value the task had is kept when the save before it is replayed', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(START - 60000)
+    const store = openStore(':memory:', { now: () => new Date().toISOString() })
+    const task = store.createTask({ title: 'Original' })
+    const client = createApiClient('http://x', 'tok')
+    global.fetch.mockResolvedValueOnce(jsonResponse(200, { task, subtasks: [], comments: [] }))
+    await client.getTask(task.id)
+    await vi.advanceTimersByTimeAsync(START - Date.now())
+    const failIn = (ms) => new Promise((_resolve, reject) => { setTimeout(() => reject(new TypeError('Failed to fetch')), ms) })
+    const results = []
+    let patches = 0
+    global.fetch = vi.fn((url, init) => {
+      if (init?.method === 'PATCH') {
+        patches += 1
+        if (patches === 1) return failIn(3000)
+        liveEdit(store, url, task.id, (id) => store.updateTask(id, JSON.parse(init.body), 'human'))
+        return failIn(3000)
+      }
+      if (url === 'http://x/api/outbox') return replay(store, init, results)
+      return Promise.resolve(jsonResponse(200, { events: [], headId: 1, now: new Date().toISOString() }))
+    })
+    await vi.advanceTimersByTimeAsync(1000)
+    const low = client.updateTask(task.id, { priority: 'low' })
+    await vi.advanceTimersByTimeAsync(1000)
+    const none = client.updateTask(task.id, { priority: 'none' })
+    await vi.advanceTimersByTimeAsync(5000)
+    await Promise.all([low, none])
+    await flushOutbox('http://x', 'tok')
+    expect(results.map((r) => r.status)).toEqual(['conflict', 'duplicate'])
+    expect(store.requireTask(task.id).priority).toBe('none')
   })
 
   // The PC sets the same value the delayed Low asks for, so Low changes nothing when it arrives.

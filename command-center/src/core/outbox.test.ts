@@ -1,5 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { applyOnlineOnce, applyOutbox, openStore, type OutboxOp, type Store } from './index.ts';
 import { nextOccurrence, todayIn } from '../automation/index.ts';
 
@@ -452,7 +455,7 @@ test('two edits from one device, sent in the order they were made with the same 
 
 // Edits a device sends live carry the op id they would be replayed under (http/rest.ts).
 const edit = (store: Store, opId: string, taskId: string, patch: Parameters<Store['updateTask']>[1], deviceId = 'device-phone') =>
-  applyOnlineOnce(store, { opId, deviceId }, () => { const t = store.updateTask(taskId, patch, 'human'); return { task: t, value: t }; }, (id) => store.requireTask(id), { edit: true });
+  applyOnlineOnce(store, { opId, deviceId }, () => { const t = store.updateTask(taskId, patch, 'human'); return { task: t, value: t, set: Object.keys(patch) }; }, (id) => store.requireTask(id));
 
 test("an edit is not weighed against the device's own earlier live edit, only when it names it", () => {
   for (const [after, status, priority] of [[['op_low00001'], 'applied', 'high'], [undefined, 'conflict', 'low']] as const) {
@@ -505,4 +508,60 @@ test('a task the device made is weighed against what changed since, when the edi
   const newer = op({ kind: 'update_task', taskId: task.id, at: '2026-09-21T11:00:00.000Z', body: { title: 'Phone again' } });
   applyOutbox(store, [newer]);
   assert.equal(store.requireTask(task.id).title, 'Phone again');
+});
+
+test('a live edit that asked for the value already there still holds the field against an earlier edit', () => {
+  for (const deviceId of ['device-phone', 'device-tablet']) {
+    const { store, setNow } = storeAt('2026-09-21T08:00:00.000Z');
+    const task = store.createTask({ title: 'Back to none' });
+    setNow('2026-09-21T10:00:02.000Z');
+    edit(store, 'op_none00001', task.id, { priority: 'none', title: 'Renamed' });
+    const held = store.getAppliedOp('op_none00001')?.result;
+    assert.deepEqual([held?.live, held?.held], [true, ['priority']]);
+    setNow('2026-09-21T10:00:10.000Z');
+    const low = op({ deviceId, kind: 'update_task', taskId: task.id, base: task.updatedAt, at: '2026-09-21T10:00:01.000Z', body: { priority: 'low' } });
+    assert.equal(applyOutbox(store, [low])[0].status, 'conflict');
+    assert.equal(store.requireTask(task.id).priority, 'none');
+    // One made after it applies as usual.
+    applyOutbox(store, [op({ deviceId, kind: 'update_task', taskId: task.id, base: task.updatedAt, at: '2026-09-21T10:00:05.000Z', body: { priority: 'high' } })]);
+    assert.equal(store.requireTask(task.id).priority, 'high');
+  }
+});
+
+// The CLI is another process on the same file. It commits while the daemon waits for the write lock.
+test("a change the CLI commits just before an edit's transaction is not taken for the edit's own", () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cc-outbox-'));
+  const path = join(dir, 'polaris.db');
+  let now = '2026-09-21T08:00:00.000Z';
+  const daemon = openStore(path, { now: () => now });
+  const cli = openStore(path, { now: () => now });
+  try {
+    const gate = (before: () => void) => {
+      const real = daemon.db.transaction;
+      daemon.db.transaction = ((fn: () => unknown) => {
+        daemon.db.transaction = real;
+        before();
+        return real.call(daemon.db, fn);
+      }) as typeof real;
+    };
+    const run = (send: (taskId: string, base: string) => void) => {
+      now = '2026-09-21T08:00:00.000Z';
+      const task = daemon.createTask({ title: 'Two processes' });
+      now = '2026-09-21T10:00:03.000Z';
+      gate(() => { cli.completeTask(task.id); });
+      send(task.id, task.updatedAt);
+      now = '2026-09-21T12:00:00.000Z';
+      const [r] = applyOutbox(daemon, [op({ kind: 'update_task', taskId: task.id, base: task.updatedAt, at: '2026-09-21T10:00:02.000Z', body: { status: 'waiting' }, after: ['op_title0001'] })]);
+      assert.equal(r.status, 'conflict');
+      assert.equal(daemon.requireTask(task.id).status, 'done');
+    };
+    run((id) => { edit(daemon, 'op_title0001', id, { title: 'Live' }); });
+    const row = daemon.getAppliedOp('op_title0001')!;
+    assert.equal(row.lastEventId - row.firstEventId, 1);
+    run((id, base) => { applyOutbox(daemon, [op({ kind: 'update_task', taskId: id, base, at: '2026-09-21T10:00:01.000Z', body: { title: 'Replayed' } })]); });
+  } finally {
+    cli.db.close();
+    daemon.db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

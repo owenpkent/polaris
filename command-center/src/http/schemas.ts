@@ -15,7 +15,7 @@ const onlineOpFields = {
   deviceId: z.string().min(8).max(64).optional(),
 };
 /** The same two for an edit, which carries them in the query (http/rest.ts editIdentity). */
-export const onlineOpQuerySchema = z.object(onlineOpFields).strict();
+export const onlineOpQuerySchema = z.object({ ...onlineOpFields, after: z.array(z.string().min(8).max(64)).max(20).optional() }).strict();
 
 export const newTaskBodySchema = z.object({
   ...onlineOpFields,

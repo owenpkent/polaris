@@ -14,7 +14,7 @@
 // a rule, a goal or a project, or deletes anything, and an op aimed at a task still in the inbox
 // is refused. Those decisions stay a live click (src/invariants.test.ts).
 import { NotFoundError, ValidationError, type Store } from './store.ts';
-import type { Json, Task, TaskPatch, TaskStatus } from './types.ts';
+import type { AppliedOp, CcEvent, Json, Task, TaskPatch, TaskStatus } from './types.ts';
 
 export const OUTBOX_OP_KINDS = ['create_task', 'update_task', 'complete_task', 'reopen_task', 'move_task', 'add_comment'] as const;
 export type OutboxOpKind = typeof OUTBOX_OP_KINDS[number];
@@ -76,23 +76,41 @@ interface EditStamp {
 
 // Sorts above every op id, so a live edit wins a tie: its time is when the server saw it, while an
 // op's is only what the device claims, and may have been clamped to now.
+// For a live edit its own device says was made after the op: no clock has a say in that.
+const CERTAINLY_LATER = '~';
 const LIVE_KEY = '￿';
 
 function isNewer(a: EditStamp, b: EditStamp): boolean {
   return a.at > b.at || (a.at === b.at && a.key > b.key);
 }
 
+/** The task fields an event changed, by the names the task has them under. */
+function changedFields(event: CcEvent): string[] {
+  if (event.kind === 'task.updated') return Object.keys((event.payload.changes ?? {}) as Record<string, Json>);
+  if (event.kind === 'task.completed' || event.kind === 'task.reopened') return ['status'];
+  if (event.kind !== 'task.moved') return [];
+  // Only what the move changed competes: a reorder leaves the section alone, and a Board move
+  // leaves the number alone, so neither robs the other of a field it never touched. An event
+  // from before moves recorded where the task came from counts as a change to every field,
+  // rather than letting an offline edit win over a move it never saw.
+  const moved = event.payload as { from?: Record<string, Json>; to?: Record<string, Json> };
+  return (['projectId', 'sectionId', 'parentId', 'position'] as const)
+    .filter((f) => !moved.from || moved.from[f] === undefined || moved.from[f] !== moved.to?.[f]);
+}
+
 /**
  * The latest change to each field, since the device last saw the task, that is not one of its own
  * made before this op, with when it was made. A replayed op of its own is always earlier: a queue is
- * sent in order. A live edit of its own is earlier only when the op names it in `after`; one it does
- * not name may have been made later (the op hung, the owner saved again, and that save got through),
- * so it is weighed by time like anybody else's.
+ * sent in order. A live edit of its own is earlier when the op names it in `after`, and later when it
+ * names the op in its own: the op hung, the owner saved again, and that save got through. The times
+ * cannot settle that, since a device knows the server's clock only to within the time a request
+ * takes. When neither names the other (another tab, or the page was reloaded) time decides.
  */
-function competingChanges(store: Store, taskId: string, { base, deviceId, after = [] }: OutboxOp): Map<string, EditStamp> {
+function competingChanges(store: Store, taskId: string, { opId, base, deviceId, after = [] }: OutboxOp): Map<string, EditStamp> {
   const out = new Map<string, EditStamp>();
   const ops = store.appliedOpsForTask(taskId);
   const history = store.taskHistory(taskId);
+  const madeAfterThis = (o: AppliedOp) => o.deviceId === deviceId && Array.isArray(o.result.after) && (o.result.after as string[]).includes(opId);
   const opOf = (eventId: number) => ops.find((o) => eventId > o.firstEventId && eventId <= o.lastEventId);
   // With no version, the device made the task itself and has seen nothing of it since: everything
   // after its own create competes. If it did not make the task, nothing says what it had seen.
@@ -106,29 +124,20 @@ function competingChanges(store: Store, taskId: string, { base, deviceId, after 
     // It competes only if it reached the server after this device last looked. Its weight is
     // when it was made, which for another device's offline edit is earlier than when it arrived.
     if (base === null ? event.id <= made!.lastEventId : event.at <= base) continue;
-    const stamp: EditStamp = op && !live ? { at: op.editedAt, key: op.opId } : { at: event.at, key: LIVE_KEY };
-    let fields: string[] = [];
-    if (event.kind === 'task.updated') fields = Object.keys((event.payload.changes ?? {}) as Record<string, Json>);
-    else if (event.kind === 'task.completed' || event.kind === 'task.reopened') fields = ['status'];
-    else if (event.kind === 'task.moved') {
-      // Only what the move changed competes: a reorder leaves the section alone, and a Board move
-      // leaves the number alone, so neither robs the other of a field it never touched. An event
-      // from before moves recorded where the task came from counts as a change to every field,
-      // rather than letting an offline edit win over a move it never saw.
-      const moved = event.payload as { from?: Record<string, Json>; to?: Record<string, Json> };
-      for (const f of ['projectId', 'sectionId', 'parentId', 'position'] as const) {
-        if (!moved.from || moved.from[f] === undefined || moved.from[f] !== moved.to?.[f]) fields.push(f);
-      }
-    }
-    for (const f of fields) hold(out, f, stamp);
+    const stamp: EditStamp = op && !live ? { at: op.editedAt, key: op.opId } : { at: op && madeAfterThis(op) ? CERTAINLY_LATER : event.at, key: LIVE_KEY };
+    for (const f of changedFields(event)) hold(out, f, stamp);
   }
   // An op that asked for the value a field already had changed nothing, so it left no event, but
   // it still holds the field from then on: a later edit has to be newer than it, not only newer
-  // than whoever set the value first. Its fields are kept in its recorded result as `held`.
+  // than whoever set the value first. Its fields are kept in its recorded result as `held`. That
+  // goes for a live edit too, its own device's included: Low is sent and never arrives, the owner
+  // goes back to None, and None finds None there. Low, replayed, must not land on top of it.
   for (const op of ops) {
-    if (op.deviceId === deviceId || op.appliedAt <= (base ?? made!.appliedAt)) continue;
+    const live = op.result.live === true;
+    if (op.deviceId === deviceId && (!live || after.includes(op.opId))) continue;
+    if (op.appliedAt <= (base ?? made!.appliedAt)) continue;
     const held = Array.isArray(op.result.held) ? (op.result.held as string[]) : [];
-    for (const f of held) hold(out, f, { at: op.editedAt, key: op.opId });
+    for (const f of held) hold(out, f, { at: madeAfterThis(op) ? CERTAINLY_LATER : op.editedAt, key: live ? LIVE_KEY : op.opId });
   }
   return out;
 }
@@ -255,14 +264,12 @@ export function applyOutbox(store: Store, ops: OutboxOp[], opts: ApplyOutboxOpti
   return ops.map((op): OutboxResult => {
     const seen = store.getAppliedOp(op.opId);
     if (seen) {
-      const { held: _held, live: _live, ...result } = seen.result as unknown as OutboxResult & { held?: string[]; live?: boolean };
+      const { held: _held, live: _live, after: _after, ...result } = seen.result as unknown as OutboxResult & { held?: string[]; live?: boolean; after?: string[] };
       return { ...result, status: 'duplicate' };
     }
 
-    const editedAt = clampToNow(op.at, store.timestamp());
-    const firstEventId = store.lastEventId();
     // `held` goes into the stored row for later merges (competingChanges), not to the device.
-    const record = (result: OutboxResult, held: string[] = []): OutboxResult => {
+    const record = (result: OutboxResult, editedAt: string, firstEventId: number, held: string[] = []): OutboxResult => {
       store.recordAppliedOp({
         opId: op.opId, deviceId: op.deviceId, taskId: op.taskId, editedAt,
         firstEventId, lastEventId: store.lastEventId(), result: { ...result, held } as unknown as Record<string, Json>,
@@ -271,17 +278,24 @@ export function applyOutbox(store: Store, ops: OutboxOp[], opts: ApplyOutboxOpti
     };
     try {
       // The op is recorded in the transaction that applies it: a crash between the two would
-      // let a retry apply it again.
+      // let a retry apply it again. The last event is read inside it too. Waiting for the write lock
+      // can let another process (the CLI) commit a change first, and an id read before the wait
+      // would take that change for this op's own.
       return store.db.transaction(() => {
+        const firstEventId = store.lastEventId();
+        const editedAt = clampToNow(op.at, store.timestamp());
         const { task, conflicts, held } = applyOne(store, op, editedAt, opts);
         for (const c of conflicts) {
           store.recordEvent('task.sync_conflict', op.taskId, 'system', { field: c.field, kept: c.kept, discarded: c.discarded, opId: op.opId });
         }
-        return record({ opId: op.opId, taskId: op.taskId, title: task?.title ?? null, status: conflicts.length ? 'conflict' : 'applied', conflicts, error: null }, held);
+        return record({ opId: op.opId, taskId: op.taskId, title: task?.title ?? null, status: conflicts.length ? 'conflict' : 'applied', conflicts, error: null }, editedAt, firstEventId, held);
       });
     } catch (e) {
       if (!(e instanceof ValidationError) && !(e instanceof NotFoundError)) throw e;
-      return record({ opId: op.opId, taskId: op.taskId, title: null, status: 'rejected', conflicts: [], error: e.message });
+      return store.db.transaction(() => record(
+        { opId: op.opId, taskId: op.taskId, title: null, status: 'rejected', conflicts: [], error: e.message },
+        clampToNow(op.at, store.timestamp()), store.lastEventId(),
+      ));
     }
   });
 }
@@ -290,6 +304,8 @@ export function applyOutbox(store: Store, ops: OutboxOp[], opts: ApplyOutboxOpti
 export interface OnlineOpIdentity {
   opId?: string;
   deviceId?: string;
+  /** For an edit: the device's earlier edits to the task that it has no answer to, so may yet replay. */
+  after?: string[];
 }
 
 /**
@@ -302,13 +318,14 @@ export function commentIdForOp(opId: string | undefined): string | undefined {
 }
 
 /**
- * Runs a write that a dashboard sent online, once per op id. An edit is recorded as `live`, which
- * is how a later op from the same device is told from it (competingChanges). A dashboard that never
+ * Runs a write that a dashboard sent online, once per op id. An edit says which fields it `set`. It
+ * is recorded as `live`, which is how a later op from the same device is told from it, with the
+ * fields that already had the value as `held` (competingChanges). A dashboard that never
  * saw the answer queues the same op and replays it through applyOutbox, which finds it recorded
  * here and reports a duplicate. `write` returns the task the op belongs to, and `again` answers
  * an op id that was already applied. Without an op id the write just runs.
  */
-export function applyOnlineOnce<T>(store: Store, ident: OnlineOpIdentity, write: () => { task: Task; value: T }, again: (taskId: string) => T, { edit = false }: { edit?: boolean } = {}): T {
+export function applyOnlineOnce<T>(store: Store, ident: OnlineOpIdentity, write: () => { task: Task; value: T; set?: string[] }, again: (taskId: string) => T): T {
   if (!ident.opId) return write().value;
   const opId = ident.opId;
   const seen = store.getAppliedOp(opId);
@@ -316,13 +333,19 @@ export function applyOnlineOnce<T>(store: Store, ident: OnlineOpIdentity, write:
     if (!seen.taskId || (seen.result as unknown as OutboxResult).status === 'rejected') throw new ValidationError(`op ${opId} was already refused`);
     return again(seen.taskId);
   }
-  const firstEventId = store.lastEventId();
   return store.db.transaction(() => {
-    const { task, value } = write();
+    // Read once the write lock is held, so the events after it are this write's own (applyOutbox).
+    const firstEventId = store.lastEventId();
+    const { task, value, set } = write();
     const result: OutboxResult = { opId, taskId: task.id, title: task.title, status: 'applied', conflicts: [], error: null };
+    let edit = {};
+    if (set) {
+      const changed = new Set(store.taskHistory(task.id).filter((e) => e.id > firstEventId).flatMap(changedFields));
+      edit = { live: true, held: set.filter((f) => !changed.has(f)), ...(ident.after?.length ? { after: ident.after } : {}) };
+    }
     store.recordAppliedOp({
       opId, deviceId: ident.deviceId ?? 'online', taskId: task.id, editedAt: store.timestamp(),
-      firstEventId, lastEventId: store.lastEventId(), result: { ...result, ...(edit ? { live: true } : {}) } as unknown as Record<string, Json>,
+      firstEventId, lastEventId: store.lastEventId(), result: { ...result, ...edit } as unknown as Record<string, Json>,
     });
     return value;
   });

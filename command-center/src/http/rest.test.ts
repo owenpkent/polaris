@@ -956,6 +956,25 @@ test('an edit whose answer was lost is not applied again by the replay, over a c
   });
 });
 
+test('a live edit that names an earlier one in `after` stands when that one is replayed, whatever the times say', async (t) => {
+  const app = fakeApp();
+  t.after(() => app.close());
+  const task = app.store.createTask({ title: 'Reordered' }, 'human');
+  await withServer(app, {}, async (base) => {
+    const deviceId = 'device-rest-test';
+    const replayLow = async (opId: string, query: string) => {
+      const before = app.store.requireTask(task.id).updatedAt;
+      assert.equal((await api(base, 'PATCH', `/api/tasks/${task.id}?deviceId=${deviceId}&opId=${query}`, { priority: 'none' })).status, 200);
+      // Made first, and timed after it by a clock that is off.
+      const at = new Date(Date.now() + 60_000).toISOString();
+      return (await api(base, 'POST', '/api/outbox', { deviceId, ops: [{ opId, kind: 'update_task', taskId: task.id, at, base: before, body: { priority: 'low' }, after: [] }] })).json.results[0].status;
+    };
+    assert.equal(await replayLow('edit_op_low_0001', 'edit_op_none_001&after=edit_op_low_0001'), 'conflict');
+    assert.equal(app.store.requireTask(task.id).priority, 'none');
+    assert.equal((await api(base, 'PATCH', `/api/tasks/${task.id}?after=short`, { title: 'x' })).status, 400);
+  });
+});
+
 test("a comment's id follows from its op id, live and replayed", async (t) => {
   const app = fakeApp();
   t.after(() => app.close());

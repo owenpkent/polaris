@@ -158,7 +158,7 @@ function issueKey() {
 }
 
 /** Marks the start of a write's request to one task. Returns the ticket to give queueOfflineWrite and endSend. */
-export function beginSend({ origin = null, taskId = null, kind = null, opId = null } = {}) {
+export function beginSend({ origin = null, taskId = null, kind = null, opId = null, body } = {}) {
   // `key` is the promise of a reserved place and `place` the key itself once it is known.
   // `overtaken` says a later write was queued first, so the copy already shows that later edit.
   // `settled` ends when the write no longer holds anything back: answered, or over.
@@ -167,7 +167,8 @@ export function beginSend({ origin = null, taskId = null, kind = null, opId = nu
   const ticket = { n: ++sendCounter, key: null, place: null, arrived: false, overtaken: false, settled, done, origin, taskId }
   sendsOut.add(ticket)
   if (opId && EDIT_KINDS.has(kind)) {
-    sentEdits.push({ n: ticket.n, origin, taskId, opId })
+    ticket.sent = { n: ticket.n, origin, taskId, opId, fields: fieldsSet(kind, body), overAt: null, mayReplay: true, landed: false }
+    sentEdits.push(ticket.sent)
     if (sentEdits.length > SENT_KEPT) sentEdits.shift()
   }
   return ticket
@@ -177,6 +178,7 @@ export function beginSend({ origin = null, taskId = null, kind = null, opId = nu
 export function endSend(ticket) {
   if (!ticket) return
   sendsOut.delete(ticket)
+  if (ticket.sent) ticket.sent.overAt ??= Date.now()
   ticket.done()
 }
 
@@ -186,9 +188,10 @@ export function endSend(ticket) {
  * when the send is over: the send that owns this ticket is about to wait for that same flush, and
  * neither would move. endSend still follows once the send is over.
  */
-export function markArrived(ticket) {
+export function markArrived(ticket, { queued = false, landed = false } = {}) {
   if (!ticket) return
   ticket.arrived = true
+  if (ticket.sent) Object.assign(ticket.sent, { overAt: Date.now(), mayReplay: queued, landed })
   ticket.done()
 }
 
@@ -199,9 +202,52 @@ export function markArrived(ticket) {
 // only against everybody else's. Without it, a save that took a second to arrive would look newer
 // than the one the owner made right after it. The order is known within this page only.
 const sentEdits = []
-const SENT_KEPT = 200
+const SENT_KEPT = 2000
 // The server takes at most this many per op (http/schemas.ts).
 const MAX_AFTER = 20
+
+// A server from before edits had an identity cannot be told any of that: it takes this page's own
+// earlier save for somebody else's change, made when it arrived. So for it an edit is timed no
+// earlier than the moment the last of the saves it follows was over, by when that save had reached
+// the server or never would. It then wins over them, and the server records what it replaced. A
+// save this page knows nothing of (it was reloaded) was over within a request's deadline of the
+// edit, since it started first. The margin is for the server's clock, which is known only to within
+// the time a request takes; the server puts a time that is still to come at its own now.
+const LONGEST_SEND_MS = 15000
+const CLOCK_MARGIN_MS = 1000
+function timeAfterOwnSaves(op) {
+  const at = Date.parse(op.at)
+  if (!op.after || Number.isNaN(at)) return op.at
+  const over = op.after.map((opId) => sentEdits.find((s) => s.opId === opId)?.overAt ?? at + LONGEST_SEND_MS)
+  return new Date(Math.max(at, ...over.map((ms) => ms + CLOCK_MARGIN_MS))).toISOString()
+}
+
+const fieldsSet = (kind, body) => (kind === 'complete_task' || kind === 'reopen_task' ? ['status'] : Object.keys(body ?? {}))
+
+// Times cannot help with a later save that changed nothing: such a server keeps no trace of it, so
+// an earlier edit replayed after it (None, then Low that never arrived, then None again) would
+// land on top. This page knows that save was taken, so the fields it set are left out of the
+// earlier edit. Returns the op as it should go, or null when nothing of it is left.
+function withoutReplaced(op) {
+  const own = sentEdits.find((s) => s.opId === op.opId)
+  if (!own) return op
+  const replaced = new Set(sentEdits.filter((s) => s.landed && s.n > own.n && s.origin === own.origin && s.taskId === own.taskId).flatMap((s) => s.fields))
+  const left = own.fields.filter((f) => !replaced.has(f))
+  if (left.length === own.fields.length) return op
+  if (!left.length) return null
+  // A move is one thing: its place means nothing without its project.
+  return op.kind === 'update_task' ? { ...op, body: Object.fromEntries(left.map((f) => [f, op.body[f]])) } : op
+}
+
+/**
+ * The edits to a task that this page has sent and has no answer to, for a new one to name on its
+ * way out: any of them may still be queued and replayed after it, and the server then knows that
+ * the new one was made later.
+ */
+export function unansweredEdits(baseUrl, taskId) {
+  const origin = connectionOrigin(baseUrl)
+  return sentEdits.filter((s) => s.mayReplay && s.origin === origin && s.taskId === taskId).slice(-MAX_AFTER).map((s) => s.opId)
+}
 
 function sentBefore(ticket) {
   if (!ticket) return []
@@ -220,9 +266,10 @@ function reserveKey(ticket) {
 
 // Waits until no write is still out with others queued behind it, or until `waitUntil`. Looks
 // again after each wait: a write can start, and be overtaken, while the last one is waited for.
-async function sendsOutSettled(waitUntil) {
+// `which` picks other writes to wait for instead.
+async function sendsOutSettled(waitUntil, which = (t) => t.key !== null) {
   for (;;) {
-    const out = [...sendsOut].filter((t) => t.key !== null && !t.arrived)
+    const out = [...sendsOut].filter((t) => which(t) && !t.arrived)
     const left = waitUntil - Date.now()
     if (!out.length || left <= 0) return
     let timer
@@ -678,12 +725,16 @@ async function doFlush(origin, token) {
   // fails the send. Worked out once for the whole queue so every batch agrees.
   const fresh = await measureServerTime(origin, token)
   const offsetMs = (fresh ? storedOffset(origin) : storedOffset(origin, { maxAgeMs: MAX_FALLBACK_AGE_MS }))?.offsetMs
-  const times = correctedTimes(entries, { offsetMs, floorMs: lastSentAt(origin), now: Date.now() })
-  entries = entries.map(([key, op], i) => [key, op, times[i]])
+  const timed = (list) => {
+    const times = correctedTimes(list, { offsetMs, floorMs: lastSentAt(origin), now: Date.now() })
+    return list.map(([key, op], i) => [key, op, times[i]])
+  }
+  entries = timed(entries)
 
   const results = []
   // Set when the server is from before `after`, which its strict schema refuses. It does not keep
-  // the ids of live edits either, so the field would tell it nothing.
+  // the ids of live edits either, so the order is told in the times instead (timeAfterOwnSaves).
+  // Every edit carries the field, empty or not, so that such a server always shows itself.
   let withoutAfter = false
   // An edit too big for any request can never be sent. It is set aside so the ones behind it
   // still go, and reported at the end as refused, where the owner can discard it.
@@ -715,7 +766,7 @@ async function doFlush(origin, token) {
         const res = await fetch(`${origin}/api/outbox`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-          body: JSON.stringify({ deviceId: deviceId(), ops: batch.map(sentOp).map(({ after, ...op }) => (after && !withoutAfter ? { ...op, after } : op)) }),
+          body: JSON.stringify({ deviceId: deviceId(), ops: batch.map(sentOp).map(({ after, ...op }) => (EDIT_KINDS.has(op.kind) && !withoutAfter ? { ...op, after: after ?? [] } : op)) }),
           signal,
         })
         return { response: res, data: res.ok || res.status === 400 ? await res.json().catch(() => ({})) : null }
@@ -724,8 +775,18 @@ async function doFlush(origin, token) {
       return stop(null)
     }
     if (!response.ok) {
-      if (response.status === 400 && !withoutAfter && batch.some(([, op]) => op.after) && /unrecognized key.*\bafter\b/i.test(data?.error?.message || '')) {
+      if (response.status === 400 && !withoutAfter && batch.some(([, op]) => EDIT_KINDS.has(op.kind)) && /unrecognized key.*\bafter\b/i.test(data?.error?.message || '')) {
         withoutAfter = true
+        // An edit made after these and still out has to be known to have been taken, or not, first.
+        const edited = new Set(entries.map(([, op]) => op.taskId))
+        await sendsOutSettled(Date.now() + SENDS_OUT_WAIT_MS, (t) => t.sent && edited.has(t.taskId))
+        const left = []
+        for (const [key, op] of entries) {
+          const still = withoutReplaced(op)
+          if (still) left.push([key, { ...still, at: timeAfterOwnSaves(op) }])
+          else await getQueue().delete(key)
+        }
+        entries = timed(left)
         continue
       }
       // A gateway error means still offline. Anything else is the server refusing the batch, which
@@ -743,6 +804,8 @@ async function doFlush(origin, token) {
     for (const [key, op, at] of batch) {
       if (!acknowledged.has(op.opId)) continue
       await getQueue().delete(key)
+      const sent = sentEdits.find((s) => s.opId === op.opId)
+      if (sent) sent.mayReplay = false
       const ms = Date.parse(at)
       if (ms > latest) latest = ms
     }

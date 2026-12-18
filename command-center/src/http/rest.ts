@@ -137,8 +137,13 @@ function taskFilterFromQuery(store: Store, url: URL): TaskFilter {
  * and an unknown body field is refused.
  */
 function editIdentity(url: URL): OnlineOpIdentity {
-  return parseBody(onlineOpQuerySchema, { opId: url.searchParams.get('opId') ?? undefined, deviceId: url.searchParams.get('deviceId') ?? undefined });
+  const q = url.searchParams;
+  return parseBody(onlineOpQuerySchema, {
+    opId: q.get('opId') ?? undefined, deviceId: q.get('deviceId') ?? undefined, after: q.get('after')?.split(',') || undefined,
+  });
 }
+
+const fieldsIn = (patch: object): string[] => Object.entries(patch).filter(([, v]) => v !== undefined).map(([k]) => k);
 
 /** Turns a move body (project ref, section name or id) into the ids Store.moveTask takes. */
 function resolveMoveBody(store: Store, existing: Task, body: { project?: string | null; section?: string | null; parentId?: string | null; position?: number }): MoveTarget {
@@ -319,8 +324,8 @@ export function registerRestRoutes(router: Router, app: App, opts: HttpServerOpt
     const { ifUpdatedAt, ...patch } = parseBody(taskPatchBodySchema, ctx.body);
     const task = applyOnlineOnce(store, editIdentity(ctx.url), () => {
       const value = store.updateTask(ctx.params.id, patch, 'human', { ifUpdatedAt });
-      return { task: value, value };
-    }, () => store.requireTask(ctx.params.id), { edit: true });
+      return { task: value, value, set: fieldsIn(patch) };
+    }, () => store.requireTask(ctx.params.id));
     sendJson(ctx.res, 200, { task });
   });
 
@@ -334,8 +339,8 @@ export function registerRestRoutes(router: Router, app: App, opts: HttpServerOpt
   router.add('POST', '/api/tasks/:id/complete', (ctx) => {
     const { task, next } = applyOnlineOnce(store, editIdentity(ctx.url), () => {
       const value = store.completeTask(ctx.params.id, 'human');
-      return { task: value.task, value };
-    }, () => ({ task: store.requireTask(ctx.params.id), next: null }), { edit: true });
+      return { task: value.task, value, set: ['status'] };
+    }, () => ({ task: store.requireTask(ctx.params.id), next: null }));
     sendJson(ctx.res, 200, { task, next });
   });
 
@@ -367,17 +372,18 @@ export function registerRestRoutes(router: Router, app: App, opts: HttpServerOpt
   router.add('POST', '/api/tasks/:id/reopen', (ctx) => {
     const task = applyOnlineOnce(store, editIdentity(ctx.url), () => {
       const value = store.reopenTask(ctx.params.id, 'human');
-      return { task: value, value };
-    }, () => store.requireTask(ctx.params.id), { edit: true });
+      return { task: value, value, set: ['status'] };
+    }, () => store.requireTask(ctx.params.id));
     sendJson(ctx.res, 200, { task });
   });
 
   router.add('POST', '/api/tasks/:id/move', (ctx) => {
     const body = parseBody(moveTaskBodySchema, ctx.body);
     const task = applyOnlineOnce(store, editIdentity(ctx.url), () => {
-      const value = store.moveTask(ctx.params.id, resolveMoveBody(store, store.requireTask(ctx.params.id), body), 'human');
-      return { task: value, value };
-    }, () => store.requireTask(ctx.params.id), { edit: true });
+      const to = resolveMoveBody(store, store.requireTask(ctx.params.id), body);
+      const value = store.moveTask(ctx.params.id, to, 'human');
+      return { task: value, value, set: fieldsIn(to) };
+    }, () => store.requireTask(ctx.params.id));
     sendJson(ctx.res, 200, { task });
   });
 
