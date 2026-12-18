@@ -83,6 +83,17 @@ export function showFocusedBox(win = window) {
   return true
 }
 
+// The nearest ancestor that scrolls vertically (overflow-y auto or scroll, with more content than
+// room), or null. The page itself is not one: the window is checked on its own.
+function nearestVerticalScroller(el, win) {
+  const doc = win.document
+  for (let node = el.parentElement; node && node !== doc.body && node !== doc.documentElement; node = node.parentElement) {
+    const overflow = win.getComputedStyle(node).overflowY
+    if ((overflow === 'auto' || overflow === 'scroll') && node.scrollHeight > node.clientHeight) return node
+  }
+  return null
+}
+
 // The keyboard going away with a text field still focused (Android's Back puts it away and leaves
 // the focus). While it was up the top bar and the task panel's header did not stick, so a one-line
 // field could sit right under the panel's top; now the header sticks again and would cover it. The
@@ -90,15 +101,24 @@ export function showFocusedBox(win = window) {
 // field just clear of it and leaves one already clear alone. Called right after the attribute is
 // cleared: scrollIntoView makes the browser apply the new styles first, so no frame is waited for.
 // A field the owner has scrolled wholly out of sight (reading later subtasks with Notes still
-// focused) is left where it is: dragging them back would undo the scroll. Returns whether a field
-// was looked at. jsdom has no scrollIntoView.
+// focused) is left where it is: dragging them back would undo the scroll. Out of sight means
+// outside the window, or outside the visible part of the box that scrolls it (the task panel moves
+// down when its bar comes back, so a field just above its top edge can still be inside the
+// window). A field inside that box but under the sticky header is in sight, and is scrolled clear.
+// Returns whether a field was looked at. jsdom has no scrollIntoView.
 export function keepFocusedBoxClear(win = window) {
   const el = win.document.activeElement
   if (!isTextEntry(el) || typeof el.scrollIntoView !== 'function') return false
   const vv = win.visualViewport
   const box = el.getBoundingClientRect()
-  const viewTop = vv?.offsetTop || 0
-  const viewBottom = viewTop + (vv ? vv.height : win.innerHeight)
+  let viewTop = vv?.offsetTop || 0
+  let viewBottom = viewTop + (vv ? vv.height : win.innerHeight)
+  const scroller = nearestVerticalScroller(el, win)
+  if (scroller) {
+    const rect = scroller.getBoundingClientRect()
+    viewTop = Math.max(viewTop, rect.top)
+    viewBottom = Math.min(viewBottom, rect.bottom)
+  }
   if (box.bottom <= viewTop || box.top >= viewBottom) return false
   el.scrollIntoView({ block: 'nearest' })
   return true

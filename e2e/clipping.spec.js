@@ -1395,10 +1395,10 @@ test.describe('putting the keyboard away keeps the focused field clear of the he
 
   // Notes keeps focus while the owner scrolls down to read later subtasks; Back then puts the
   // keyboard away, and the reader must stay where they are, not be taken back up to Notes.
-  test('a field scrolled out of sight is left there', async ({ page, request }, testInfo) => {
-    test.skip(!isPhone(testInfo), 'the keyboard layout is for a phone')
+  // A task with 25 subtasks open in its panel, Notes focused and the keyboard up.
+  async function openLongPanel(page, request, testInfo, name) {
     const headers = { Authorization: `Bearer ${TOKEN}` }
-    const title = await createTask(request, testInfo, 'keyboard long panel')
+    const title = await createTask(request, testInfo, name)
     const parent = (await (await request.get('/api/tasks', { headers })).json()).tasks.find((t) => t.title === title)
     for (let i = 1; i <= 25; i += 1) {
       const res = await request.post('/api/tasks', { headers, data: { title: `Subtask ${i} of ${title}`, parentId: parent.id } })
@@ -1410,6 +1410,35 @@ test.describe('putting the keyboard away keeps the focused field clear of the he
     const notes = panel.getByRole('textbox', { name: 'Notes' })
     await notes.focus()
     await openKeyboard(page)
+    return { panel, notes }
+  }
+
+  test('a field just above the panel top edge is left there', async ({ page, request }, testInfo) => {
+    test.skip(!isPhone(testInfo), 'the keyboard layout is for a phone')
+    const { panel, notes } = await openLongPanel(page, request, testInfo, 'keyboard long panel edge')
+    // Scroll until the bottom of Notes is 8px above the panel's top edge. When the keyboard goes the
+    // panel moves down, so the field is then clipped by the panel while still inside the window.
+    await panel.evaluate((el) => {
+      const box = Array.from(el.querySelectorAll('textarea')).find((t) => t.getAttribute('placeholder') === 'What is this task about?')
+      el.scrollTop += box.getBoundingClientRect().bottom - el.getBoundingClientRect().top + 8
+    })
+    expect(await panel.evaluate((el) => el.scrollHeight - el.scrollTop), 'the list is too short to stay put when the panel grows').toBeGreaterThan(1200)
+    await expect.poll(async () => {
+      const box = await notes.boundingBox()
+      const top = (await panel.boundingBox()).y
+      return top - (box.y + box.height)
+    }, { message: 'the Notes box is not just above the panel top' }).toBeGreaterThan(4)
+    await expect(notes).toBeFocused()
+    const before = await panel.evaluate((el) => el.scrollTop)
+
+    await closeKeyboard(page)
+    await page.waitForTimeout(300)
+    expect(Math.abs((await panel.evaluate((el) => el.scrollTop)) - before), 'the list moved when the keyboard went').toBeLessThanOrEqual(2)
+  })
+
+  test('a field scrolled out of sight is left there', async ({ page, request }, testInfo) => {
+    test.skip(!isPhone(testInfo), 'the keyboard layout is for a phone')
+    const { panel, notes } = await openLongPanel(page, request, testInfo, 'keyboard long panel')
     // Well down the list, but not at its end: the panel gets taller when the keyboard goes, and
     // from the end the browser itself would move the list to fit, which is not what is tested.
     await panel.evaluate((el) => { el.scrollTop = 900 })

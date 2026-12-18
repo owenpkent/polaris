@@ -370,6 +370,27 @@ describe('watchKeyboard', () => {
     expect(underHeader.scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' })
   })
 
+  test('a field above the top edge of its scrolling box is left alone, one inside the box is still scrolled clear', () => {
+    document.body.innerHTML = '<div id="panel" style="overflow-y: auto"><input></div>'
+    const panel = document.getElementById('panel')
+    const input = panel.querySelector('input')
+    panel.getBoundingClientRect = () => rectAt(56, 700)
+    Object.defineProperty(panel, 'scrollHeight', { configurable: true, value: 3000 })
+    Object.defineProperty(panel, 'clientHeight', { configurable: true, value: 700 })
+    input.scrollIntoView = vi.fn()
+
+    // Bottom at 48, the panel starts at 56: inside the window, outside the box.
+    input.getBoundingClientRect = () => rectAt(4, 44)
+    input.focus()
+    expect(keepFocusedBoxClear()).toBe(false)
+    expect(input.scrollIntoView).not.toHaveBeenCalled()
+
+    // Inside the box, under where the sticky header sits: still scrolled clear.
+    input.getBoundingClientRect = () => rectAt(60, 44)
+    expect(keepFocusedBoxClear()).toBe(true)
+    expect(input.scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' })
+  })
+
   test('stopping drops the look that was still to come', () => {
     stop = watchKeyboard()
     const input = placedField({ top: 286 })
