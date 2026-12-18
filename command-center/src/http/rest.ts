@@ -4,8 +4,8 @@
 import { jobWarnings } from './warnings.ts';
 import type { App } from '../app.ts';
 import {
-  NotFoundError, POST_STATUSES, POST_TYPES, TASK_STATUSES, ValidationError, applyOnlineOnce, applyOutbox, DEFAULT_AGENT_NAME_KEY, defaultAgentName, normalizeAgentName, restoreFromHistory, restorePatch,
-  type Json, type MoveTarget, type OutboxOp, type PostStatus, type PostType, type Priority, type SourceType, type Store, type Task, type TaskFilter, type TaskPatch, type TaskStatus,
+  NotFoundError, POST_STATUSES, POST_TYPES, TASK_STATUSES, ValidationError, applyOnlineOnce, applyOutbox, commentIdForOp, DEFAULT_AGENT_NAME_KEY, defaultAgentName, normalizeAgentName, restoreFromHistory, restorePatch,
+  type Json, type MoveTarget, type OnlineOpIdentity, type OutboxOp, type PostStatus, type PostType, type Priority, type SourceType, type Store, type Task, type TaskFilter, type TaskPatch, type TaskStatus,
 } from '../core/index.ts';
 import { buildDigest, builtinViews, previewOccurrences, runRules, runView, validateRuleDefinition } from '../automation/index.ts';
 import { ORDER_BY_VALUES, PRIORITY_VALUES, SOURCE_TYPE_VALUES, TASK_STATUS_VALUES, resolveProject, resolveSectionWrite } from '../mcp/shared.ts';
@@ -21,7 +21,7 @@ import { VERSION } from './version.ts';
 import {
   agentSettingsBodySchema, checklistCreateBodySchema, checklistPatchBodySchema, checklistStartBodySchema, commentBodySchema, dependencyBodySchema, goalCreateBodySchema, goalLinkBodySchema, goalPatchBodySchema,
   goalVisionBodySchema, inboxAcceptBodySchema, inboxRejectBodySchema,
-  moveTaskBodySchema, newTaskBodySchema, taskImportBodySchema, outboxBodySchema, parseBody, postBodySchema, projectCreateBodySchema, projectPatchBodySchema,
+  moveTaskBodySchema, newTaskBodySchema, onlineOpQuerySchema, taskImportBodySchema, outboxBodySchema, parseBody, postBodySchema, projectCreateBodySchema, projectPatchBodySchema,
   ruleCreateBodySchema, rulePatchBodySchema,
   postStatusBodySchema, restoreBodySchema, ruleRunBodySchema, saveAsChecklistBodySchema, taskPatchBodySchema, threadCreateBodySchema, threadForkBodySchema, threadPatchBodySchema,
 } from './schemas.ts';
@@ -129,6 +129,15 @@ function taskFilterFromQuery(store: Store, url: URL): TaskFilter {
   if (offset !== undefined) filter.offset = offset;
 
   return filter;
+}
+
+/**
+ * The op id and device a dashboard puts on an edit (PATCH, complete, reopen, move). They come in the
+ * query, so a dashboard newer than its server is still answered: an unknown query field is ignored,
+ * and an unknown body field is refused.
+ */
+function editIdentity(url: URL): OnlineOpIdentity {
+  return parseBody(onlineOpQuerySchema, { opId: url.searchParams.get('opId') ?? undefined, deviceId: url.searchParams.get('deviceId') ?? undefined });
 }
 
 /** Turns a move body (project ref, section name or id) into the ids Store.moveTask takes. */
@@ -308,7 +317,10 @@ export function registerRestRoutes(router: Router, app: App, opts: HttpServerOpt
 
   router.add('PATCH', '/api/tasks/:id', (ctx) => {
     const { ifUpdatedAt, ...patch } = parseBody(taskPatchBodySchema, ctx.body);
-    const task = store.updateTask(ctx.params.id, patch, 'human', { ifUpdatedAt });
+    const task = applyOnlineOnce(store, editIdentity(ctx.url), () => {
+      const value = store.updateTask(ctx.params.id, patch, 'human', { ifUpdatedAt });
+      return { task: value, value };
+    }, () => store.requireTask(ctx.params.id), { edit: true });
     sendJson(ctx.res, 200, { task });
   });
 
@@ -320,7 +332,10 @@ export function registerRestRoutes(router: Router, app: App, opts: HttpServerOpt
   });
 
   router.add('POST', '/api/tasks/:id/complete', (ctx) => {
-    const { task, next } = store.completeTask(ctx.params.id, 'human');
+    const { task, next } = applyOnlineOnce(store, editIdentity(ctx.url), () => {
+      const value = store.completeTask(ctx.params.id, 'human');
+      return { task: value.task, value };
+    }, () => ({ task: store.requireTask(ctx.params.id), next: null }), { edit: true });
     sendJson(ctx.res, 200, { task, next });
   });
 
@@ -350,23 +365,29 @@ export function registerRestRoutes(router: Router, app: App, opts: HttpServerOpt
   });
 
   router.add('POST', '/api/tasks/:id/reopen', (ctx) => {
-    const task = store.reopenTask(ctx.params.id, 'human');
+    const task = applyOnlineOnce(store, editIdentity(ctx.url), () => {
+      const value = store.reopenTask(ctx.params.id, 'human');
+      return { task: value, value };
+    }, () => store.requireTask(ctx.params.id), { edit: true });
     sendJson(ctx.res, 200, { task });
   });
 
   router.add('POST', '/api/tasks/:id/move', (ctx) => {
     const body = parseBody(moveTaskBodySchema, ctx.body);
-    const to = resolveMoveBody(store, store.requireTask(ctx.params.id), body);
-    const task = store.moveTask(ctx.params.id, to, 'human');
+    const task = applyOnlineOnce(store, editIdentity(ctx.url), () => {
+      const value = store.moveTask(ctx.params.id, resolveMoveBody(store, store.requireTask(ctx.params.id), body), 'human');
+      return { task: value, value };
+    }, () => store.requireTask(ctx.params.id), { edit: true });
     sendJson(ctx.res, 200, { task });
   });
 
   router.add('POST', '/api/tasks/:id/comments', (ctx) => {
     const body = parseBody(commentBodySchema, ctx.body);
     const task = store.requireTask(ctx.params.id);
-    const comment = applyOnlineOnce(store, body, () => ({ task, value: store.addComment(task.id, body.body, 'human') }), () => {
+    const comment = applyOnlineOnce(store, body, () => ({ task, value: store.addComment(task.id, body.body, 'human', 'human', { id: commentIdForOp(body.opId) }) }), () => {
       // The same comment sent twice: answer with the one already saved.
-      const saved = store.listComments(task.id).filter((c) => c.body === body.body).at(-1);
+      const all = store.listComments(task.id);
+      const saved = all.find((c) => c.id === commentIdForOp(body.opId)) ?? all.filter((c) => c.body === body.body).at(-1);
       if (!saved) throw new NotFoundError(`comment for op ${body.opId} not found`);
       return saved;
     });

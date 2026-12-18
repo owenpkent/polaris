@@ -14,6 +14,8 @@ const onlineOpFields = {
   opId: z.string().min(8).max(64).optional(),
   deviceId: z.string().min(8).max(64).optional(),
 };
+/** The same two for an edit, which carries them in the query (http/rest.ts editIdentity). */
+export const onlineOpQuerySchema = z.object(onlineOpFields).strict();
 
 export const newTaskBodySchema = z.object({
   ...onlineOpFields,
@@ -96,6 +98,8 @@ export const outboxBodySchema = z.object({
     at: z.string().min(1),
     base: z.string().nullable(),
     body: z.record(z.string(), z.unknown()),
+    /** The device's own earlier live edits to this task (core/outbox.ts). */
+    after: z.array(z.string().min(8).max(64)).max(20).optional(),
   }).strict()).max(500),
 }).strict();
 

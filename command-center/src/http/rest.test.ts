@@ -917,3 +917,56 @@ test('GET /api/tasks reads completedAfter and completedBefore as the bounds of w
     assert.deepEqual(ids(await api(base, 'GET', `/api/tasks?status=done&completedBefore=${past}`)), []);
   });
 });
+
+test('an edit whose answer was lost is not applied again by the replay, over a change made since', async (t) => {
+  const app = fakeApp();
+  t.after(() => app.close());
+  const task = app.store.createTask({ title: 'Edited once' }, 'human');
+  await withServer(app, {}, async (base) => {
+    const ident = { deviceId: 'device-rest-test' };
+    const q = (opId: string) => `?opId=${opId}&deviceId=${ident.deviceId}`;
+    const url = `/api/tasks/${task.id}`;
+    assert.equal((await api(base, 'PATCH', `${url}${q('edit_op_00000001')}`, { title: 'From the phone' })).json.task.title, 'From the phone');
+    assert.equal((await api(base, 'POST', `${url}/move${q('edit_op_00000002')}`, { position: 7 })).json.task.position, 7);
+    assert.equal((await api(base, 'POST', `${url}/complete${q('edit_op_00000003')}`)).json.task.status, 'done');
+    assert.equal((await api(base, 'POST', `${url}/reopen${q('edit_op_00000004')}`)).json.task.status, 'open');
+    app.store.updateTask(task.id, { title: 'From the PC' }, 'human');
+
+    const at = '2026-09-21T11:00:00.000Z';
+    const replay = await api(base, 'POST', '/api/outbox', {
+      ...ident,
+      ops: [
+        { opId: 'edit_op_00000001', kind: 'update_task', taskId: task.id, at, base: task.updatedAt, body: { title: 'From the phone' } },
+        { opId: 'edit_op_00000003', kind: 'complete_task', taskId: task.id, at, base: task.updatedAt, body: {}, after: ['edit_op_00000001', 'edit_op_00000002'] },
+      ],
+    });
+    assert.deepEqual(replay.json.results.map((r: { status: string }) => r.status), ['duplicate', 'duplicate']);
+    assert.ok(replay.json.results.every((r: object) => !('live' in r) && !('held' in r)));
+    assert.equal(app.store.requireTask(task.id).title, 'From the PC');
+    assert.equal(app.store.requireTask(task.id).status, 'open');
+
+    // The live request itself arriving after its replay changes nothing either.
+    const late = await api(base, 'PATCH', `${url}${q('edit_op_00000001')}`, { title: 'From the phone' });
+    assert.equal(late.json.task.title, 'From the PC');
+    // A refused edit leaves no op behind, an edit with no identity is an ordinary one, and a bad id is refused.
+    assert.equal((await api(base, 'PATCH', `${url}${q('edit_op_00000005')}`, { title: 5 })).status, 400);
+    assert.equal(app.store.getAppliedOp('edit_op_00000005'), null);
+    assert.equal((await api(base, 'PATCH', url, { title: 'Plain' })).json.task.title, 'Plain');
+    assert.equal((await api(base, 'PATCH', `${url}?opId=short`, { title: 'x' })).status, 400);
+  });
+});
+
+test("a comment's id follows from its op id, live and replayed", async (t) => {
+  const app = fakeApp();
+  t.after(() => app.close());
+  const task = app.store.createTask({ title: 'Commented on' }, 'human');
+  await withServer(app, {}, async (base) => {
+    const deviceId = 'device-rest-test';
+    const live = await api(base, 'POST', `/api/tasks/${task.id}/comments`, { body: 'Same words', opId: 'op_aaaaaaaaaaaaaaaa', deviceId });
+    assert.equal(live.json.comment.id, 'c_aaaaaaaaaaaaaaaa');
+    await api(base, 'POST', '/api/outbox', { deviceId, ops: [{ opId: 'op_bbbbbbbbbbbbbbbb', kind: 'add_comment', taskId: task.id, at: '2026-09-21T11:00:00.000Z', base: task.updatedAt, body: { body: 'Same words' } }] });
+    assert.deepEqual(app.store.listComments(task.id).map((c) => c.id).sort(), ['c_aaaaaaaaaaaaaaaa', 'c_bbbbbbbbbbbbbbbb']);
+    const again = await api(base, 'POST', `/api/tasks/${task.id}/comments`, { body: 'Same words', opId: 'op_aaaaaaaaaaaaaaaa', deviceId });
+    assert.equal(again.json.comment.id, 'c_aaaaaaaaaaaaaaaa');
+  });
+});

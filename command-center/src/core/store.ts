@@ -1000,14 +1000,15 @@ export class Store {
    * 'rule' so the loop guard sees them. The self-declared name on `actor` is stored as the
    * comment's author_name only when it actually names this comment's author (author === the
    * normalized actor): a name riding on an actor used only to log a system-generated comment
-   * (markSourceGone, the recurrence note) must not be attached to that system message.
+   * (markSourceGone, the recurrence note) must not be attached to that system message. `opts.id` is
+   * for a comment a dashboard sent, whose id follows from its op id (core/outbox.ts).
    */
-  addComment(taskId: string, body: string, author: Comment['author'] = 'human', actor: ActorInput = author): Comment {
+  addComment(taskId: string, body: string, author: Comment['author'] = 'human', actor: ActorInput = author, opts: { id?: string } = {}): Comment {
     this.requireTask(taskId);
     if (!body.trim()) throw new ValidationError('comment body must not be empty');
     const { actor: who, name } = normalizeActorInput(actor);
     const authorName = who === author ? name : null;
-    const c: Comment = { id: newId('c'), taskId, author, authorName, body, createdAt: this.now() };
+    const c: Comment = { id: opts.id ?? newId('c'), taskId, author, authorName, body, createdAt: this.now() };
     this.db.run('INSERT INTO comments (id, task_id, author, author_name, body, created_at) VALUES (?, ?, ?, ?, ?, ?)',
       [c.id, taskId, author, authorName, body, c.createdAt]);
     this.emit('comment.added', taskId, actor, { commentId: c.id });

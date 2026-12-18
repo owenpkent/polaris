@@ -4,7 +4,7 @@
 
 import { cacheGet, cachePut } from './offlineCache'
 import { getOfflineState, markOffline, markOnline } from './offlineStatus'
-import { LOCAL_ORIGIN, beginSend, captureBase, connectionOrigin, deviceId, endSend, flushOutbox, holdsTaskData, markArrived, newOpId, newTaskId, nextCachedPosition, noteAnswered, pendingEdits, queueOfflineWrite, showPendingOver } from './outbox'
+import { LOCAL_ORIGIN, beginSend, captureBase, connectionOrigin, deviceId, endSend, flushOutbox, holdsTaskData, markArrived, newOpId, newTaskId, nextCachedPosition, pendingEdits, queueOfflineWrite, showPendingOver } from './outbox'
 import { noteServerTime } from './serverClock'
 import { isNativeApp } from './nativeApp'
 import { notifyTaskChanges } from './taskChanges'
@@ -138,7 +138,7 @@ async function request(baseUrl, token, path, options = {}) {
 // another has to be in the queue before the one in front of it counts as done.
 async function send(baseUrl, token, path, options = {}) {
   const ticket = (options.method || 'GET') !== 'GET' && options.offline && !options.local
-    ? beginSend({ origin: connectionOrigin(baseUrl), taskId: options.offline.taskId })
+    ? beginSend({ origin: connectionOrigin(baseUrl), taskId: options.offline.taskId, kind: options.offline.kind, opId: options.offline.opId })
     : null
   try {
     return await sendOnce(ticket, baseUrl, token, path, options)
@@ -162,17 +162,17 @@ async function sendOnce(ticket, baseUrl, token, path, { method = 'GET', body, qu
     ? captureBase(trimmedBase, offline.taskId)
     : null
   const queueNow = async () => {
-    let seen
+    let base
     if (capture) {
       // A copy that does not answer must not hold the write: fall back to working it out at queue time.
       let timer
-      seen = await Promise.race([capture, new Promise((resolve) => { timer = setTimeout(resolve, 2000) })])
+      base = await Promise.race([capture, new Promise((resolve) => { timer = setTimeout(resolve, 2000) })])
       clearTimeout(timer)
     }
     return queueOfflineWrite(
       { ...offline, baseUrl: trimmedBase, myTasksUrl: buildUrl(baseUrl, '/api/tasks', MY_TASKS_QUERY) },
       startedAt,
-      { seen, ticket },
+      { base, ticket },
     )
   }
 
@@ -246,9 +246,6 @@ async function sendOnce(ticket, baseUrl, token, path, { method = 'GET', body, qu
       data = null
     }
   }
-  // A later edit to the same task may be queued behind this write. It was made after it, so it is
-  // told the version this write left, before anything can send it.
-  if (response.ok && offline && data?.task) await noteAnswered(ticket, offline, data.task)
   // This write has its answer, so a flush must not wait for it (it may be the one flushing).
   markArrived(ticket)
   let unsent = false
@@ -346,6 +343,13 @@ async function localRequest(path, { query, cacheable, offline }) {
 
 export function createApiClient(baseUrl, token, { local = false } = {}) {
   const call = (path, opts) => request(baseUrl, token, path, { ...opts, local })
+  // An edit to a task that can be queued names itself on the first attempt, with the op id it would
+  // be replayed under, so the server knows the change it made as this device's (core/outbox.ts). In
+  // the query, not the body: a daemon from before this ignores it there, and refuses a body field.
+  const edit = (path, taskId, kind, method, body) => {
+    const ident = { opId: newOpId(), deviceId: deviceId() }
+    return call(path, { method, body, query: ident, offline: { kind, taskId, opId: ident.opId, body } })
+  }
 
   return {
     health: () => call('/api/health', { replay: false }),
@@ -383,9 +387,9 @@ export function createApiClient(baseUrl, token, { local = false } = {}) {
         throw err
       }
     },
-    updateTask: (id, payload) => call(`/api/tasks/${encodeURIComponent(id)}`, { method: 'PATCH', body: payload, offline: { kind: 'update_task', taskId: id, body: payload } }),
-    completeTask: (id) => call(`/api/tasks/${encodeURIComponent(id)}/complete`, { method: 'POST', offline: { kind: 'complete_task', taskId: id } }),
-    reopenTask: (id) => call(`/api/tasks/${encodeURIComponent(id)}/reopen`, { method: 'POST', offline: { kind: 'reopen_task', taskId: id } }),
+    updateTask: (id, payload) => edit(`/api/tasks/${encodeURIComponent(id)}`, id, 'update_task', 'PATCH', payload),
+    completeTask: (id) => edit(`/api/tasks/${encodeURIComponent(id)}/complete`, id, 'complete_task', 'POST'),
+    reopenTask: (id) => edit(`/api/tasks/${encodeURIComponent(id)}/reopen`, id, 'reopen_task', 'POST'),
     // A write the server makes only while the task's updatedAt is still `updatedAt` (409 otherwise).
     // Live only, never queued: by the time a queued one was sent the task could be anything.
     updateTaskIfUnchanged: (id, payload, updatedAt) => call(`/api/tasks/${encodeURIComponent(id)}`, { method: 'PATCH', body: { ...payload, ifUpdatedAt: updatedAt } }),
@@ -401,7 +405,7 @@ export function createApiClient(baseUrl, token, { local = false } = {}) {
     // parsed rows and any problems and creates nothing. Live only, with no `offline` kind: a
     // batch of new tasks is not something to replay against a server that may have moved on.
     importTasks: (payload) => call('/api/tasks/import', { method: 'POST', body: payload, timeoutMs: LONG_REQUEST_TIMEOUT_MS, readOnly: payload?.dryRun === true }),
-    moveTask: (id, payload) => call(`/api/tasks/${encodeURIComponent(id)}/move`, { method: 'POST', body: payload, offline: { kind: 'move_task', taskId: id, body: payload } }),
+    moveTask: (id, payload) => edit(`/api/tasks/${encodeURIComponent(id)}/move`, id, 'move_task', 'POST', payload),
     addComment: (id, body) => {
       const ident = { opId: newOpId(), deviceId: deviceId() }
       return call(`/api/tasks/${encodeURIComponent(id)}/comments`, { method: 'POST', body: { body, ...ident }, offline: { kind: 'add_comment', taskId: id, opId: ident.opId, body: { body } } })

@@ -324,7 +324,16 @@ describe('createApiClient: every endpoint method', () => {
     const client = createApiClient('http://x', null)
     await invoke(client)
     const [url, opts] = global.fetch.mock.calls[0]
-    expect(url).toBe(`http://x${expectedPath}`)
+    // An edit that can be queued carries the identity it would be replayed under in its query,
+    // which an older server ignores.
+    if (['updateTask', 'completeTask', 'reopenTask', 'moveTask'].includes(_name)) {
+      const { pathname, searchParams } = new URL(url)
+      expect(pathname).toBe(expectedPath)
+      expect([...searchParams.keys()]).toEqual(['opId', 'deviceId'])
+      expect(searchParams.get('opId')).toMatch(/^op_[0-9a-z]{16}$/)
+    } else {
+      expect(url).toBe(`http://x${expectedPath}`)
+    }
     expect(opts.method ?? 'GET').toBe(expectedMethod)
     if (expectedBody === undefined) {
       expect(opts.body).toBeUndefined()

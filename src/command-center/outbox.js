@@ -40,6 +40,9 @@ const MAX_BATCH_OPS = 500
 const MAX_BATCH_BYTES = 900 * 1024
 const CREATE_FIELDS = ['title', 'notes', 'projectId', 'sectionId', 'parentId', 'priority', 'dueAt', 'startAt', 'recurrence', 'assignee', 'sourceUrl']
 
+// The ops that change a task's fields.
+const EDIT_KINDS = new Set(['update_task', 'complete_task', 'reopen_task', 'move_task'])
+
 /** The stamp on edits made before this device was ever connected. Never a fetchable address. */
 export const LOCAL_ORIGIN = 'local:'
 
@@ -52,7 +55,7 @@ function getQueue() {
 
 export function setOutboxBackend(next) {
   queue = next
-  answered.length = 0
+  sentEdits.length = 0
 }
 
 function randomId(length) {
@@ -74,6 +77,14 @@ export function connectionOrigin(baseUrl) {
 /** The id a write carries on its first attempt and again if it is replayed, so it applies once. */
 export function newOpId() {
   return `op_${randomId(16)}`
+}
+
+/**
+ * The id of the comment an op makes, here and on the server (core/outbox.ts commentIdForOp), so a
+ * waiting comment and its saved copy are known as one by id, never by their words or their times.
+ */
+export function commentIdFor(opId) {
+  return `c_${opId.replace(/^op_/, '')}`
 }
 
 /** Same shape as the server's newId('t'), so a task made offline keeps its id for good. */
@@ -147,15 +158,18 @@ function issueKey() {
 }
 
 /** Marks the start of a write's request to one task. Returns the ticket to give queueOfflineWrite and endSend. */
-export function beginSend({ origin = null, taskId = null } = {}) {
+export function beginSend({ origin = null, taskId = null, kind = null, opId = null } = {}) {
   // `key` is the promise of a reserved place and `place` the key itself once it is known.
   // `overtaken` says a later write was queued first, so the copy already shows that later edit.
   // `settled` ends when the write no longer holds anything back: answered, or over.
-  // `behind` lists the edits to the same task that were queued while this one was out (noteAnswered).
   let done
   const settled = new Promise((resolve) => { done = resolve })
-  const ticket = { n: ++sendCounter, key: null, place: null, arrived: false, overtaken: false, settled, done, origin, taskId, behind: [] }
+  const ticket = { n: ++sendCounter, key: null, place: null, arrived: false, overtaken: false, settled, done, origin, taskId }
   sendsOut.add(ticket)
+  if (opId && EDIT_KINDS.has(kind)) {
+    sentEdits.push({ n: ticket.n, origin, taskId, opId })
+    if (sentEdits.length > SENT_KEPT) sentEdits.shift()
+  }
   return ticket
 }
 
@@ -178,72 +192,20 @@ export function markArrived(ticket) {
   ticket.done()
 }
 
-// Live writes the server answered, newest last: which fields each one set, and the task as the
-// server then had it. A few are enough, since only edits made around the same moment look at them.
-const answered = []
-const ANSWERED_KEPT = 50
+// The edits this page has sent, oldest first. Each went out under the op id it would be replayed
+// with, and the server keeps that id with the change it made (core/outbox.ts). An edit that is
+// queued names the ones made before it to the same task (`after`), so the server knows those
+// changes as the owner's earlier ones, whether their answers came back or not, and weighs the edit
+// only against everybody else's. Without it, a save that took a second to arrive would look newer
+// than the one the owner made right after it. The order is known within this page only.
+const sentEdits = []
+const SENT_KEPT = 200
+// The server takes at most this many per op (http/schemas.ts).
+const MAX_AFTER = 20
 
-// The task fields a write sets, by the names the task has them under.
-function fieldsSetBy(kind, body = {}) {
-  if (kind === 'complete_task' || kind === 'reopen_task') return ['status']
-  if (kind === 'update_task') return Object.keys(body)
-  if (kind !== 'move_task') return []
-  const fields = []
-  if (body.project !== undefined) fields.push('projectId', 'sectionId')
-  if (body.section !== undefined) fields.push('sectionId')
-  if (body.parentId !== undefined) fields.push('parentId')
-  if (body.position !== undefined) fields.push('position')
-  return fields
-}
-
-const sameValue = (a, b) => (a ?? null) === (b ?? null)
-
-// The version an edit should say it was made against, given what this page's own earlier writes
-// were answered with. Two saves of one field can overlap: Low is sent, High is sent, the server
-// takes Low, and High fails and is queued. High was made before Low reached the server, so against
-// the version the copy had then, the server would read Low as a newer change by somebody else and
-// keep it. The owner made High after Low, so High is against Low's version.
-// Only a version in which every field the edit sets is either as the edit saw it or as one of this
-// page's earlier writes left it: if anything else changed one of them, the edit keeps its own
-// version, and the server weighs the two by when they were made. `n` is the edit's place in the
-// order writes started, so an edit never moves up to a write that was made after it.
-function versionAfterOwnWrites({ n, origin, taskId, fields, base, task }) {
-  if (!base) return base
-  const own = answered.filter((a) => a.origin === origin && a.taskId === taskId && a.n < n && a.task.updatedAt > base)
-  let version = base
-  for (const at of own) {
-    if (at.task.updatedAt <= version) continue
-    const ours = (f) => own.some((w) => w.task.updatedAt <= at.task.updatedAt && w.fields.includes(f) && sameValue(w.task[f], at.task[f]))
-    if (fields.every((f) => (task && sameValue(task[f], at.task[f])) || ours(f))) version = at.task.updatedAt
-  }
-  return version
-}
-
-/**
- * The server answered a live write (api.js send), with the task as it then was. Edits to the same
- * task that started later and were queued while it was out are moved up to that version. Called
- * before markArrived, so a flush that was waiting for this write sends them with it.
- */
-export async function noteAnswered(ticket, { kind, body }, task) {
-  if (!ticket || typeof task?.updatedAt !== 'string' || task.id !== ticket.taskId) return
-  const fields = fieldsSetBy(kind, body)
-  if (!fields.length) return
-  answered.push({ n: ticket.n, origin: ticket.origin, taskId: ticket.taskId, fields, task })
-  if (answered.length > ANSWERED_KEPT) answered.shift()
-  if (!ticket.behind.length) return
-  const moved = Promise.all(ticket.behind.map(async (edit) => {
-    try {
-      await edit.stored
-      const base = versionAfterOwnWrites(edit)
-      await getQueue().update(edit.key, (op) => (op && op.base !== base ? { ...op, base } : undefined))
-    } catch {
-      // The edit keeps the version it had: at worst the server records a conflict.
-    }
-  }))
-  // A store that never answers must not hold up an answer the owner is waiting for.
-  let timer
-  await Promise.race([moved, new Promise((resolve) => { timer = setTimeout(resolve, QUEUING_WAIT_MS) })])
-  clearTimeout(timer)
+function sentBefore(ticket) {
+  if (!ticket) return []
+  return sentEdits.filter((s) => s.n < ticket.n && s.origin === ticket.origin && s.taskId === ticket.taskId).slice(-MAX_AFTER).map((s) => s.opId)
 }
 
 function reserveKey(ticket) {
@@ -426,7 +388,7 @@ export async function pendingEdits(baseUrl) {
  */
 export function showPendingOver(data, copy, entries) {
   const ops = entries.map(([, op]) => op)
-  const edits = ops.filter((op) => SHOWN_AGAIN.has(op.kind)).map((op) => ({ id: op.taskId, fields: shownFields(op.kind, op.body ?? {}, op.at) }))
+  const edits = ops.filter((op) => EDIT_KINDS.has(op.kind)).map((op) => ({ id: op.taskId, fields: shownFields(op.kind, op.body ?? {}, op.at) }))
   const edited = (task) => edits.reduce((t, e) => (t?.id === e.id ? { ...t, ...e.fields } : t), task)
   const kept = new Set(ops.filter((op) => op.kind === 'create_task' || op.kind === 'reopen_task' || (op.kind === 'update_task' && op.body?.status !== undefined)).map((op) => op.taskId))
   const next = { ...data }
@@ -438,10 +400,10 @@ export function showPendingOver(data, copy, entries) {
     next[key] = (key === 'tasks' ? [...carried, ...data[key]] : [...data[key], ...carried]).map(edited)
   }
   if (data.task && Array.isArray(data.comments)) {
-    const waiting = ops.filter((op) => op.kind === 'add_comment' && op.taskId === data.task.id
-      // One the server took, whose answer was lost, is in its answer already.
-      && !data.comments.some((c) => c?.author === 'human' && c.body === op.body?.body && c.createdAt >= op.at))
-    next.comments = [...data.comments, ...waiting.map((op) => ({ id: `c_${op.opId.replace(/^op_/, '')}`, taskId: op.taskId, author: 'human', body: op.body?.body, createdAt: op.at }))]
+    // One the server took, whose answer was lost, is in its answer already.
+    const saved = new Set(data.comments.map((c) => c?.id))
+    const waiting = ops.filter((op) => op.kind === 'add_comment' && op.taskId === data.task.id && !saved.has(commentIdFor(op.opId)))
+    next.comments = [...data.comments, ...waiting.map((op) => ({ id: commentIdFor(op.opId), taskId: op.taskId, author: 'human', body: op.body?.body, createdAt: op.at }))]
   }
   return next
 }
@@ -456,8 +418,8 @@ const QUEUING_WAIT_MS = 2000
  * Queues one task write and returns what the server would have answered, built from the local
  * copy, so the caller carries on exactly as it does online.
  */
-export function queueOfflineWrite(write, now = Date.now(), { seen, ticket } = {}) {
-  const queued = queueWrite(write, now, seen, ticket)
+export function queueOfflineWrite(write, now = Date.now(), { base, ticket } = {}) {
+  const queued = queueWrite(write, now, base, ticket)
   const settled = queued.then(() => {}, () => {})
   queuing.add(settled)
   settled.then(() => queuing.delete(settled))
@@ -465,8 +427,8 @@ export function queueOfflineWrite(write, now = Date.now(), { seen, ticket } = {}
 }
 
 /**
- * A task as this device has it right now, as `{ base, task }`: `base` is its server version, which
- * an edit made now would carry, and `task` is what the edit was made looking at. A send that may end up queued after its deadline reads this when it STARTS, in
+ * The server version of a task as this device has it right now: the `base` an edit made now
+ * would carry. A send that may end up queued after its deadline reads this when it STARTS, in
  * parallel with the request, and hands it to queueOfflineWrite with the start time. Otherwise
  * the op would carry the version and time of the moment the deadline ran out: if the server had
  * taken the edit and another device changed the field meanwhile (and a poll cached that), the
@@ -480,18 +442,18 @@ export function queueOfflineWrite(write, now = Date.now(), { seen, ticket } = {}
 export async function captureBase(baseUrl, taskId) {
   try {
     const existing = await findCachedTask(baseUrl, taskId)
-    return seenAs(existing)
+    return versionOf(existing)
   } catch {
     return undefined
   }
 }
 
 // A task this device made offline has no server version to compare against yet.
-function seenAs(task) {
-  return { base: task && !task.offlineCreated ? task.updatedAt ?? null : null, task }
+function versionOf(task) {
+  return task && !task.offlineCreated ? task.updatedAt ?? null : null
 }
 
-async function queueWrite({ baseUrl, origin = connectionOrigin(baseUrl), myTasksUrl, kind, taskId, opId = newOpId(), body = {} }, now, captured, ticket) {
+async function queueWrite({ baseUrl, origin = connectionOrigin(baseUrl), myTasksUrl, kind, taskId, opId = newOpId(), body = {} }, now, capturedBase, ticket) {
   const at = new Date(now).toISOString()
   // The place in the queue is taken first, before anything else is awaited, so two writes are
   // sent in the order they were made even when the second one's lookups below finish first. Writes
@@ -502,7 +464,8 @@ async function queueWrite({ baseUrl, origin = connectionOrigin(baseUrl), myTasks
   const existing = await findCachedTask(baseUrl, taskId)
   // A version read when the edit was made (captureBase) beats the one in the copy now. The preview
   // below still uses the copy as it is now.
-  const seen = captured ?? seenAs(kind === 'create_task' ? null : existing)
+  const base = capturedBase !== undefined ? capturedBase : versionOf(kind === 'create_task' ? null : existing)
+  const after = EDIT_KINDS.has(kind) ? sentBefore(ticket) : []
 
   let opBody = body
   if (kind === 'create_task') {
@@ -513,21 +476,13 @@ async function queueWrite({ baseUrl, origin = connectionOrigin(baseUrl), myTasks
     const position = typeof body.position === 'number' && Number.isFinite(body.position) ? body.position : await nextCachedPosition({ subtask: Boolean(body.parentId) })
     if (position !== undefined) opBody.position = position
   }
-  // Nothing is awaited from here to the put: an earlier write to this task is either answered
-  // already, and counted in `base`, or still out, and will find this edit in its `behind`.
-  const edit = { key, n: ticket ? ticket.n : Infinity, origin, taskId, fields: fieldsSetBy(kind, opBody), ...seen }
-  const base = versionAfterOwnWrites(edit)
-  edit.stored = getQueue().put(key, { origin, opId, kind, taskId, at, base, body: opBody })
-  for (const t of sendsOut) {
-    if (t !== ticket && t.n < edit.n && !t.arrived && t.origin === origin && t.taskId === taskId) t.behind.push(edit)
-  }
-  await edit.stored
+  await getQueue().put(key, { origin, opId, kind, taskId, at, base, body: opBody, ...(after.length ? { after } : {}) })
   // The count ("2 changes waiting") is published once the copy shows the edit too, not between
   // the two: a reload in that gap found the edit queued and the copy without it, so a task
   // completed in local mode came back open (the weekly UI run of 2026-11-23). It is published
   // even when the copy cannot be written, since the edit is queued all the same.
   try {
-    const shown = await showInCopy({ baseUrl, myTasksUrl, kind, taskId, body, opBody, existing, at })
+    const shown = await showInCopy({ baseUrl, myTasksUrl, opId, kind, taskId, body, opBody, existing, at })
     if (ticket?.overtaken && kind !== 'add_comment') await showLaterEdits({ baseUrl, myTasksUrl, origin, key, taskId })
     return shown
   } finally {
@@ -540,11 +495,10 @@ async function queueWrite({ baseUrl, origin = connectionOrigin(baseUrl), myTasks
 // newer B) until the next reload from the server, and give the next edit a stale start. So the
 // later edits to the same task are shown again over it, in queue order, which is the order the
 // server will apply them in. A failure here leaves the copy as it was; the queue is right all the same.
-const SHOWN_AGAIN = new Set(['update_task', 'complete_task', 'reopen_task', 'move_task'])
 async function showLaterEdits({ baseUrl, myTasksUrl, origin, key, taskId }) {
   try {
     for (const [laterKey, op] of await listOps(origin)) {
-      if (laterKey <= key || op.taskId !== taskId || !SHOWN_AGAIN.has(op.kind)) continue
+      if (laterKey <= key || op.taskId !== taskId || !EDIT_KINDS.has(op.kind)) continue
       await showInCopy({ baseUrl, myTasksUrl, kind: op.kind, taskId, body: op.body ?? {}, opBody: op.body ?? {}, existing: null, at: op.at })
     }
   } catch {
@@ -569,7 +523,7 @@ function shownFields(kind, body, at) {
 }
 
 // What a queued write looks like in the stored copy, so every view shows it before it is sent.
-async function showInCopy({ baseUrl, myTasksUrl, kind, taskId, body, opBody, existing, at }) {
+async function showInCopy({ baseUrl, myTasksUrl, opId, kind, taskId, body, opBody, existing, at }) {
   if (kind === 'create_task') {
     // The server has this task, and the copy has the server's version of it. A made-up one in its
     // place would lose that version, and an edit made next could then overwrite a newer change
@@ -596,9 +550,9 @@ async function showInCopy({ baseUrl, myTasksUrl, kind, taskId, body, opBody, exi
   }
 
   if (kind === 'add_comment') {
-    const comment = { id: `c_${randomId(10)}`, taskId, author: 'human', body: body.body, createdAt: at }
+    const comment = { id: commentIdFor(opId), taskId, author: 'human', body: body.body, createdAt: at }
     await cachePatchAll((data) => (
-      data?.task?.id === taskId && Array.isArray(data.comments) ? { ...data, comments: [...data.comments, comment] } : undefined
+      data?.task?.id === taskId && Array.isArray(data.comments) && !data.comments.some((c) => c?.id === comment.id) ? { ...data, comments: [...data.comments, comment] } : undefined
     ))
     return { comment }
   }
@@ -728,6 +682,9 @@ async function doFlush(origin, token) {
   entries = entries.map(([key, op], i) => [key, op, times[i]])
 
   const results = []
+  // Set when the server is from before `after`, which its strict schema refuses. It does not keep
+  // the ids of live edits either, so the field would tell it nothing.
+  let withoutAfter = false
   // An edit too big for any request can never be sent. It is set aside so the ones behind it
   // still go, and reported at the end as refused, where the owner can discard it.
   const tooBig = []
@@ -758,15 +715,19 @@ async function doFlush(origin, token) {
         const res = await fetch(`${origin}/api/outbox`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-          body: JSON.stringify({ deviceId: deviceId(), ops: batch.map(sentOp) }),
+          body: JSON.stringify({ deviceId: deviceId(), ops: batch.map(sentOp).map(({ after, ...op }) => (after && !withoutAfter ? { ...op, after } : op)) }),
           signal,
         })
-        return { response: res, data: res.ok ? await res.json().catch(() => ({})) : null }
+        return { response: res, data: res.ok || res.status === 400 ? await res.json().catch(() => ({})) : null }
       }))
     } catch {
       return stop(null)
     }
     if (!response.ok) {
+      if (response.status === 400 && !withoutAfter && batch.some(([, op]) => op.after) && /unrecognized key.*\bafter\b/i.test(data?.error?.message || '')) {
+        withoutAfter = true
+        continue
+      }
       // A gateway error means still offline. Anything else is the server refusing the batch, which
       // the owner has to see: the changes are still here, and only the owner can decide to drop them.
       if ([502, 503, 504].includes(response.status)) return stop(null)

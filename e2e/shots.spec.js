@@ -190,7 +190,7 @@ test.describe('shots', { tag: ['@visual'] }, () => {
   test('mytasks: undo failed toast', async ({ page, request }, testInfo) => {
     const title = await createTask(request, testInfo, 'toast failed shot')
     await openView(page)
-    await page.route(new RegExp('/api/tasks/[^/]+/reopen$'), (route) => route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":{"message":"no"}}' }))
+    await page.route(new RegExp('/api/tasks/[^/]+/reopen(\\?|$)'), (route) => route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":{"message":"no"}}' }))
     await page.getByRole('checkbox', { name: `Complete ${title}` }).click()
     await page.getByRole('button', { name: `Undo completing ${title}` }).click()
     const retry = page.getByRole('button', { name: `Retry reopening ${title}` })

@@ -449,3 +449,60 @@ test('two edits from one device, sent in the order they were made with the same 
   assert.equal(store.requireTask(task.id).title, 'B');
   assert.equal(store.taskHistory(task.id).filter((e) => e.kind === 'task.sync_conflict').length, 0);
 });
+
+// Edits a device sends live carry the op id they would be replayed under (http/rest.ts).
+const edit = (store: Store, opId: string, taskId: string, patch: Parameters<Store['updateTask']>[1], deviceId = 'device-phone') =>
+  applyOnlineOnce(store, { opId, deviceId }, () => { const t = store.updateTask(taskId, patch, 'human'); return { task: t, value: t }; }, (id) => store.requireTask(id), { edit: true });
+
+test("an edit is not weighed against the device's own earlier live edit, only when it names it", () => {
+  for (const [after, status, priority] of [[['op_low00001'], 'applied', 'high'], [undefined, 'conflict', 'low']] as const) {
+    const { store, setNow } = storeAt('2026-09-21T08:00:00.000Z');
+    const task = store.createTask({ title: 'Overlapping saves' });
+    setNow('2026-09-21T10:00:03.000Z');
+    edit(store, 'op_low00001', task.id, { priority: 'low' });
+    // Made a second before Low arrived.
+    const [r] = applyOutbox(store, [op({ kind: 'update_task', taskId: task.id, base: task.updatedAt, at: '2026-09-21T10:00:02.000Z', body: { priority: 'high' }, after: after ? [...after] : undefined })]);
+    assert.equal(r.status, status);
+    assert.equal(store.requireTask(task.id).priority, priority);
+  }
+});
+
+test("naming an earlier edit that changed nothing does not hide another device's change", () => {
+  const { store, setNow } = storeAt('2026-09-21T08:00:00.000Z');
+  const task = store.createTask({ title: 'A no-op save' });
+  setNow('2026-09-21T10:00:02.500Z');
+  store.updateTask(task.id, { priority: 'low' }, 'human'); // the PC
+  setNow('2026-09-21T10:00:03.000Z');
+  edit(store, 'op_low00002', task.id, { priority: 'low' });
+  const [r] = applyOutbox(store, [op({ kind: 'update_task', taskId: task.id, base: task.updatedAt, at: '2026-09-21T10:00:02.000Z', body: { priority: 'high' }, after: ['op_low00002'] })]);
+  assert.equal(r.status, 'conflict');
+  assert.equal(store.requireTask(task.id).priority, 'low');
+  assert.equal(store.taskHistory(task.id).filter((e) => e.kind === 'task.sync_conflict').length, 1);
+});
+
+test('a live edit weighs the same for another device as it did before it had an identity', () => {
+  const { store, setNow } = storeAt('2026-09-21T08:00:00.000Z');
+  const task = store.createTask({ title: 'Two devices' });
+  setNow('2026-09-21T10:00:00.000Z');
+  edit(store, 'op_phone0001', task.id, { title: 'Phone, live' });
+  setNow('2026-09-21T12:00:00.000Z');
+  // The same instant: the live edit still wins the tie.
+  const [tie] = applyOutbox(store, [op({ opId: 'op_zzzzzzzz', deviceId: 'device-tablet', kind: 'update_task', taskId: task.id, base: task.updatedAt, at: '2026-09-21T10:00:00.000Z', body: { title: 'Tablet' } })]);
+  assert.equal(tie.status, 'conflict');
+  assert.equal(store.requireTask(task.id).title, 'Phone, live');
+});
+
+test('a task the device made is weighed against what changed since, when the edit has no version', () => {
+  const { store, setNow } = storeAt('2026-09-21T08:00:00.000Z');
+  const ident = { opId: 'op_create001', deviceId: 'device-phone' };
+  const task = applyOnlineOnce(store, ident, () => { const t = store.createTask({ title: 'Made here' }); return { task: t, value: t }; }, (id) => store.requireTask(id));
+  setNow('2026-09-21T10:00:00.000Z');
+  store.updateTask(task.id, { title: 'PC' }, 'human');
+  setNow('2026-09-21T12:00:00.000Z');
+  const older = op({ kind: 'update_task', taskId: task.id, at: '2026-09-21T09:00:00.000Z', body: { title: 'Phone' } });
+  assert.equal(applyOutbox(store, [older])[0].status, 'conflict');
+  assert.equal(store.requireTask(task.id).title, 'PC');
+  const newer = op({ kind: 'update_task', taskId: task.id, at: '2026-09-21T11:00:00.000Z', body: { title: 'Phone again' } });
+  applyOutbox(store, [newer]);
+  assert.equal(store.requireTask(task.id).title, 'Phone again');
+});

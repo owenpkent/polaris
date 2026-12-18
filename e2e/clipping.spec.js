@@ -939,7 +939,7 @@ test.describe('nothing is cut off by the completed toast', { tag: ['@a11y', '@al
     for (let i = 0; i < 8; i++) failing.push(await createTask(request, testInfo, `stack ${i} ${WORDY}`))
     const newest = await createTask(request, testInfo, 'stack newest')
     await openView(page)
-    await page.route(/\/api\/tasks\/[^/]+\/reopen$/, (route) => route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":{"message":"no"}}' }))
+    await page.route(/\/api\/tasks\/[^/]+\/reopen(\?|$)/, (route) => route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":{"message":"no"}}' }))
     for (const title of failing) {
       await page.getByRole('checkbox', { name: `Complete ${title}` }).click()
       await page.getByRole('button', { name: `Undo completing ${title}` }).click()
@@ -973,7 +973,7 @@ test.describe('nothing is cut off by the completed toast', { tag: ['@a11y', '@al
     // The toast slides in, and a focus ring measured during that would be measured in the wrong place.
     await page.emulateMedia({ reducedMotion: 'reduce' })
     await openView(page)
-    await page.route(/\/api\/tasks\/[^/]+\/reopen$/, (route) => route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":{"message":"no"}}' }))
+    await page.route(/\/api\/tasks\/[^/]+\/reopen(\?|$)/, (route) => route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":{"message":"no"}}' }))
     await page.getByRole('checkbox', { name: `Complete ${title}` }).click()
     await page.getByRole('button', { name: `Undo completing ${title}` }).click()
     const retry = page.getByRole('button', { name: `Retry reopening ${title}` })

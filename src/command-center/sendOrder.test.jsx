@@ -432,6 +432,65 @@ describe('the order writes are queued in', () => {
     expect((await client.getTask(OTHER.id)).task.title).toBe('B1')
   })
 
+  // The server saved the comment and the rest of its answer never came; the panel's poll has read
+  // the task since. The waiting comment and the saved one are the same one, known by its id and not
+  // by its words or the clock, and a second comment with the same words is a second comment.
+  test.each([['right', 0], ['five minutes ahead', 300000]])('a comment whose answer was lost shows once, with a clock that is %s', async (_clock, aheadMs) => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(Date.parse(START) + aheadMs))
+    const client = createApiClient('http://x', 'tok')
+    const comments = []
+    let up = true
+    let outbox = 503
+    global.fetch = vi.fn((url, init) => {
+      if (!up) return Promise.reject(new TypeError('Failed to fetch'))
+      if (url === 'http://x/api/outbox') return Promise.resolve(jsonResponse(outbox, {}))
+      if (init?.method === 'POST') {
+        const { opId, body } = JSON.parse(init.body)
+        comments.push({ id: `c_${opId.slice(3)}`, taskId: TASK.id, author: 'human', body, createdAt: new Date(Date.now() - aheadMs).toISOString() })
+        return Promise.resolve({ ok: true, status: 201, text: () => new Promise((resolve, reject) => { init.signal.addEventListener('abort', () => reject(new DOMException('', 'AbortError')), { once: true }) }) })
+      }
+      if (url.endsWith(TASK.id)) return Promise.resolve(jsonResponse(200, { task: TASK, subtasks: [], comments: [...comments] }))
+      return Promise.resolve(jsonResponse(200, { events: [], headId: 1, now: new Date().toISOString() }))
+    })
+    const said = async () => (await client.getTask(TASK.id)).comments.map((c) => c.body)
+
+    await said()
+    const posting = client.addComment(TASK.id, 'Called them')
+    await vi.advanceTimersByTimeAsync(9000)
+    expect(await said()).toEqual(['Called them'])
+    up = false
+    await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS)
+    await posting
+    expect(await said()).toEqual(['Called them'])
+    await client.addComment(TASK.id, 'Called them')
+    expect(await said()).toEqual(['Called them', 'Called them'])
+    up = true
+    expect(await said()).toEqual(['Called them', 'Called them'])
+  })
+
+  // A server from before edits had an identity refuses the field that names the earlier ones.
+  test('a server that does not know `after` is sent the edits without it', async () => {
+    const client = createApiClient('http://x', 'tok')
+    await seed(client)
+    global.fetch = vi.fn(() => Promise.reject(new TypeError('Failed to fetch')))
+    await client.updateTask(TASK.id, { title: 'A' })
+    await client.updateTask(TASK.id, { title: 'B' })
+    const posted = []
+    global.fetch = vi.fn((url, init) => {
+      if (url !== 'http://x/api/outbox') return Promise.resolve(jsonResponse(200, { events: [], headId: 1, now: new Date().toISOString() }))
+      const { ops } = JSON.parse(init.body)
+      posted.push(ops)
+      if (ops.some((o) => 'after' in o)) return Promise.resolve(jsonResponse(400, { error: { code: 'ValidationError', message: 'ops.1: Unrecognized key: "after"' } }))
+      return Promise.resolve(jsonResponse(200, { results: ops.map((o) => ({ opId: o.opId, taskId: o.taskId, status: 'applied', conflicts: [] })) }))
+    })
+    expect(await flushOutbox('http://x', 'tok')).toBe(true)
+    expect(posted).toHaveLength(2)
+    expect(posted[0][1].after).toEqual([posted[0][0].opId])
+    expect(posted[1].map((o) => o.body.title)).toEqual(['A', 'B'])
+    expect(getOfflineState().pending).toBe(0)
+  })
+
   // Reopened offline, so the server's list of open tasks does not have it yet.
   test('a task reopened offline stays in the open list while it waits, and one completed stays out', async () => {
     const DONE = { ...TASK, id: 't_bbbbbbbbbb', title: 'Finished' }
