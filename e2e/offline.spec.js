@@ -60,6 +60,30 @@ test('the banner clears and the other controls come back when the server returns
   await expect(page.getByRole('button', { name: 'New project' })).toBeEnabled()
 })
 
+// Try again on the Offline strip asks the server directly, without waiting for the poll. The page's
+// own fetch is made to fail for /api (and then restored) rather than cutting the browser's network,
+// because switching the network back on also fires `online`, which brings the app back by itself.
+test('Try again on the Offline strip says when the server did not answer, and brings the app back when it does', { tag: ['@flow'] }, async ({ page }) => {
+  await openView(page, 'mytasks')
+  await page.evaluate(() => {
+    window.__realFetch = window.fetch
+    window.fetch = (input, init) => (String(input?.url || input).includes('/api/')
+      ? Promise.reject(new TypeError('Failed to fetch'))
+      : window.__realFetch(input, init))
+  })
+  // The next events poll (every 10 seconds) finds the server unreachable.
+  const banner = page.getByRole('status').filter({ hasText: 'Offline.' })
+  await expect(banner).toBeVisible({ timeout: 25000 })
+
+  await banner.getByRole('button', { name: 'Try again' }).click()
+  await expect(banner).toContainText('The server did not answer just now.')
+  await expect(banner.getByRole('button', { name: 'Try again' })).toBeEnabled()
+
+  await page.evaluate(() => { window.fetch = window.__realFetch })
+  await banner.getByRole('button', { name: 'Try again' }).click()
+  await expect(banner).toBeHidden({ timeout: 10000 })
+})
+
 // Local mode: a device with no saved connection (initiatives/offline-clone.md). The page is
 // opened without the #cc-url handoff, so nothing connects it.
 test('a task completed before the first connection leaves the list, and stays out after a reload', { tag: ['@flow'] }, async ({ page }, testInfo) => {

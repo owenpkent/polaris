@@ -8,8 +8,32 @@ import { LOCAL_ORIGIN, connectionOrigin, deviceId, flushOutbox, newOpId, newTask
 import { noteServerTime } from './serverClock'
 import { isNativeApp } from './nativeApp'
 import { notifyTaskChanges } from './taskChanges'
+import { withTimeout } from './fetchTimeout'
 
 const DEV_SERVER_DEFAULT = 'http://127.0.0.1:8788'
+
+// How long a request waits for its answer (headers and body) before it counts as unreachable.
+// Generous for a phone on a slow link, short enough that a dead route does not hold a socket for
+// minutes.
+export const REQUEST_TIMEOUT_MS = 15000
+// For calls where the server itself does network or disk work before it answers: a sync job or a
+// GitHub call goes out to GitHub, a backup check or a change of backup encryption reads and
+// re-encrypts files, an import writes a whole batch, and running the rules walks every task. A
+// slow answer there is not a dead route.
+export const LONG_REQUEST_TIMEOUT_MS = 120000
+
+// The GETs now waiting for an answer, so abortReads can free their sockets. Writes are not here.
+const readsInFlight = new Set()
+
+/**
+ * Aborts every read in flight. Each one then follows the unreachable path: answered from the
+ * stored copy when there is one, an error when there is not. Called when the app suspects the
+ * route changed under it (reconnect.js), since a request on the old route may never fail by
+ * itself. Writes are left alone: they end at their own timeout.
+ */
+export function abortReads() {
+  for (const controller of [...readsInFlight]) controller.abort()
+}
 
 // Answers that must describe the server as it is right now, so they are never kept or replayed:
 // health is the connection test, events is the change detector, and update says whether a newer
@@ -100,22 +124,31 @@ async function request(baseUrl, token, path, options = {}) {
   }
 }
 
-async function send(baseUrl, token, path, { method = 'GET', body, query, offline, replay = true, local = false } = {}) {
+async function send(baseUrl, token, path, { method = 'GET', body, query, offline, replay = true, local = false, timeoutMs = REQUEST_TIMEOUT_MS } = {}) {
   const url = buildUrl(baseUrl, path, query)
   const trimmedBase = connectionOrigin(baseUrl)
   // A text search is typed a letter at a time: keeping each one would fill the copy with noise.
   const cacheable = method === 'GET' && !NEVER_CACHED.includes(path) && !query?.text
   if (local) return localRequest(path, { query, cacheable, offline })
   let response = null
+  let text = ''
   try {
-    response = await fetch(url, {
-      method,
-      headers: {
-        'Content-Type': 'application/json',
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      },
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-    })
+    // The wait for the answer is bounded, and the body is read inside the same bound. A request
+    // that is not answered in time, or is aborted by abortReads, counts as unreachable. A write
+    // that timed out may still have reached the server: a queued one is sent again under its op
+    // id, which the server deduplicates.
+    ;[response, text] = await withTimeout(timeoutMs, async (signal) => {
+      const res = await fetch(url, {
+        method,
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+        signal,
+      })
+      return [res, await res.text()]
+    }, { track: method === 'GET' ? readsInFlight : undefined })
   } catch (err) {
     response = null
   }
@@ -140,7 +173,7 @@ async function send(baseUrl, token, path, { method = 'GET', body, query, offline
   }
   markOnline()
 
-  const text = await response.text()
+  // `text` was read above, inside the deadline.
   let data = null
   if (text) {
     try {
@@ -250,7 +283,7 @@ export function createApiClient(baseUrl, token, { local = false } = {}) {
     // Bulk import from pasted text or a file (POST /api/tasks/import). dryRun answers with the
     // parsed rows and any problems and creates nothing. Live only, with no `offline` kind: a
     // batch of new tasks is not something to replay against a server that may have moved on.
-    importTasks: (payload) => call('/api/tasks/import', { method: 'POST', body: payload }),
+    importTasks: (payload) => call('/api/tasks/import', { method: 'POST', body: payload, timeoutMs: LONG_REQUEST_TIMEOUT_MS }),
     moveTask: (id, payload) => call(`/api/tasks/${encodeURIComponent(id)}/move`, { method: 'POST', body: payload, offline: { kind: 'move_task', taskId: id, body: payload } }),
     addComment: (id, body) => {
       const ident = { opId: newOpId(), deviceId: deviceId() }
@@ -302,7 +335,7 @@ export function createApiClient(baseUrl, token, { local = false } = {}) {
     createRule: (payload) => call('/api/rules', { method: 'POST', body: payload }),
     updateRule: (id, payload) => call(`/api/rules/${encodeURIComponent(id)}`, { method: 'PATCH', body: payload }),
     deleteRule: (id) => call(`/api/rules/${encodeURIComponent(id)}`, { method: 'DELETE' }),
-    runRules: (payload) => call('/api/rules/run', { method: 'POST', body: payload }),
+    runRules: (payload) => call('/api/rules/run', { method: 'POST', body: payload, timeoutMs: LONG_REQUEST_TIMEOUT_MS }),
 
     getDigest: () => call('/api/digest'),
 
@@ -314,7 +347,8 @@ export function createApiClient(baseUrl, token, { local = false } = {}) {
     linkGoal: (id, target) => call(`/api/goals/${encodeURIComponent(id)}/links`, { method: 'POST', body: target }),
     unlinkGoal: (id, target) => call(`/api/goals/${encodeURIComponent(id)}/unlink`, { method: 'POST', body: target }),
     setGoalVision: (text) => call('/api/goal-vision', { method: 'PATCH', body: { text } }),
-    getEvents: async (after, limit) => {
+    // `timeoutMs` is for the reconnect probe (reconnect.js), which gives up sooner than a poll.
+    getEvents: async (after, limit, { timeoutMs } = {}) => {
       const query = {}
       if (after) query.after = after
       if (limit) query.limit = limit
@@ -324,20 +358,23 @@ export function createApiClient(baseUrl, token, { local = false } = {}) {
       const { offline, pending } = getOfflineState()
       const timed = !local && !offline && pending === 0
       const t0 = Date.now()
-      const data = await call('/api/events', { query: Object.keys(query).length ? query : undefined })
+      const data = await call('/api/events', { query: Object.keys(query).length ? query : undefined, ...(timeoutMs ? { timeoutMs } : {}) })
       if (timed && typeof data?.now === 'string') noteServerTime(connectionOrigin(baseUrl), data.now, t0, Date.now())
       return data
     },
 
     getSync: () => call('/api/sync'),
-    runSync: (job) => call(`/api/sync/${encodeURIComponent(job)}`, { method: 'POST' }),
+    // A sync job runs to the end before the server answers (a GitHub read can take a while).
+    runSync: (job) => call(`/api/sync/${encodeURIComponent(job)}`, { method: 'POST', timeoutMs: LONG_REQUEST_TIMEOUT_MS }),
 
     // Backup settings. None of these has an `offline` kind: a passphrase is never queued on a
     // device, and the server never sends one back.
     getBackup: () => call('/api/backup'),
-    setBackupEncryption: (passphrase, replace = false) => call('/api/backup/encryption', { method: 'POST', body: replace ? { passphrase, replace: true } : { passphrase } }),
-    disableBackupEncryption: () => call('/api/backup/encryption', { method: 'DELETE' }),
-    checkBackup: () => call('/api/backup/check', { method: 'POST' }),
+    // Changing encryption and checking a backup read and rewrite the backup files, and the key
+    // derivation is slow on purpose, so these answer late.
+    setBackupEncryption: (passphrase, replace = false) => call('/api/backup/encryption', { method: 'POST', body: replace ? { passphrase, replace: true } : { passphrase }, timeoutMs: LONG_REQUEST_TIMEOUT_MS }),
+    disableBackupEncryption: () => call('/api/backup/encryption', { method: 'DELETE', timeoutMs: LONG_REQUEST_TIMEOUT_MS }),
+    checkBackup: () => call('/api/backup/check', { method: 'POST', timeoutMs: LONG_REQUEST_TIMEOUT_MS }),
 
     // The update icon (docs/update-proposal.md, section 4B). A request names the release version
     // the server reported and nothing else. None of these has an `offline` kind: a request is a
@@ -353,12 +390,14 @@ export function createApiClient(baseUrl, token, { local = false } = {}) {
     getAgentSettings: () => call('/api/settings/agent'),
     updateAgentSettings: (payload) => call('/api/settings/agent', { method: 'PATCH', body: payload }),
 
-    githubStatus: () => call('/api/github/status'),
-    githubAppManifest: () => call('/api/github/app/manifest', { method: 'POST', body: {} }),
-    githubLogin: () => call('/api/github/login', { method: 'POST', body: {} }),
-    githubLogout: () => call('/api/github/logout', { method: 'POST' }),
-    githubForgetApp: () => call('/api/github/app/forget', { method: 'POST' }),
-    githubRepos: () => call('/api/github/repos'),
+    // The GitHub routes call GitHub's own API before they answer (installations, every repo of
+    // each, a token refresh), so they get the long wait.
+    githubStatus: () => call('/api/github/status', { timeoutMs: LONG_REQUEST_TIMEOUT_MS }),
+    githubAppManifest: () => call('/api/github/app/manifest', { method: 'POST', body: {}, timeoutMs: LONG_REQUEST_TIMEOUT_MS }),
+    githubLogin: () => call('/api/github/login', { method: 'POST', body: {}, timeoutMs: LONG_REQUEST_TIMEOUT_MS }),
+    githubLogout: () => call('/api/github/logout', { method: 'POST', timeoutMs: LONG_REQUEST_TIMEOUT_MS }),
+    githubForgetApp: () => call('/api/github/app/forget', { method: 'POST', timeoutMs: LONG_REQUEST_TIMEOUT_MS }),
+    githubRepos: () => call('/api/github/repos', { timeoutMs: LONG_REQUEST_TIMEOUT_MS }),
     updateGithubRepo: (fullName, patch) => {
       const slash = String(fullName).indexOf('/')
       const owner = slash === -1 ? fullName : fullName.slice(0, slash)

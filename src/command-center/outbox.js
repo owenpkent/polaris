@@ -26,6 +26,11 @@ import { cacheGet, cachePatchAll, cachePut, cacheScan, indexedDbBackend, memoryB
 import { setPending, setLastSync } from './offlineStatus'
 import { correctedTimes, lastSentAt, measureServerTime, noteSent, storedOffset } from './serverClock'
 import { notifyTaskChanges } from './taskChanges'
+import { withTimeout } from './fetchTimeout'
+
+// How long one batch of queued edits may take to be answered. The server replays up to 500 edits
+// per batch, so this is longer than an ordinary request (api.js REQUEST_TIMEOUT_MS).
+export const OUTBOX_TIMEOUT_MS = 45000
 
 const DEVICE_KEY = 'cc-device-id-v1'
 const ID_ALPHABET = '0123456789abcdefghijklmnopqrstuvwxyz'
@@ -423,13 +428,22 @@ async function doFlush(origin, token) {
     }
 
     let response
+    let data
     const sentAtMs = Date.now()
     try {
-      response = await fetch(`${origin}/api/outbox`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-        body: JSON.stringify({ deviceId: deviceId(), ops: batch.map(sentOp) }),
-      })
+      // Bounded, answer and body both: every request waits for this flush (api.js), so one that
+      // hung on a dead route would hold them all. A batch can be up to 900 KB of edits, hence the
+      // generous limit. Running out of time is a network failure: the batch stays queued and is
+      // sent again, and the op ids make a repeat of one the server did take harmless.
+      ;({ response, data } = await withTimeout(OUTBOX_TIMEOUT_MS, async (signal) => {
+        const res = await fetch(`${origin}/api/outbox`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+          body: JSON.stringify({ deviceId: deviceId(), ops: batch.map(sentOp) }),
+          signal,
+        })
+        return { response: res, data: res.ok ? await res.json().catch(() => ({})) : null }
+      }))
     } catch {
       return stop(null)
     }
@@ -442,8 +456,7 @@ async function doFlush(origin, token) {
 
     // Only what the server says it dealt with leaves the queue. The op ids make sending the
     // rest again harmless.
-    const data = await response.json().catch(() => ({}))
-    const answered = Array.isArray(data.results) ? data.results : []
+    const answered = Array.isArray(data?.results) ? data.results : []
     const acknowledged = new Set(answered.map((r) => r.opId))
     results.push(...answered)
     let latest = -Infinity

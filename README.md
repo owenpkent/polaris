@@ -28,7 +28,7 @@ Polaris keeps your tasks in one SQLite file on your own machine. A small daemon 
 - An issue assigned to you on GitHub appears under Inbox, not under My tasks, and stays there until you accept or reject it.
 - A rule your agent created is listed as disabled, in the Rules tab and in `npm run cc -- rules list`, until you enable it yourself.
 - A claim an agent posts to a task's thread shows as Open in the task panel's Thread section and in `npm run cc -- thread list`, and stays that way until you accept, reject, or supersede it.
-- With the daemon stopped, the dashboard still opens and shows a banner that reads "Offline. Showing data from ...", and an edit you make there is sent when the daemon is back.
+- With the daemon stopped, the dashboard still opens and shows a banner that reads "Offline. Showing data from ...", and an edit you make there is sent when the daemon is back. The banner has a Try again button, and the dashboard checks again by itself.
 - `npm run cc -- backup check` reads back last night's copy, and the dashboard shows a red strip under the top bar whenever a backup is stale or a scheduled job fails.
 
 ## How it compares

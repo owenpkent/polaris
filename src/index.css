@@ -2347,6 +2347,50 @@ body.is-reordering { overflow-anchor: none; }
   html[data-keyboard='open'] .inline-add-row { scroll-margin-bottom: 16px; }
 }
 
+/* Pull to refresh chip (src/command-center/PullToRefresh.jsx, the Android app only). It sits under
+   the top bar (z-index 50), so at rest it is tucked behind it, and slides down with the finger.
+   Under the toast (50) and every dialog, sheet and drawer (100 and up). It is
+   decoration: no pointer, and the words for a screen reader are in a live region beside it. */
+.pull-refresh {
+  position: fixed;
+  top: calc(56px + var(--safe-top));
+  left: 50%;
+  z-index: 45;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  margin-left: -20px;
+  border-radius: 50%;
+  background: var(--bg3);
+  color: var(--t2);
+  border: 1px solid var(--bd-surface);
+  box-shadow: var(--shadow-pop);
+  pointer-events: none;
+  opacity: var(--pull-opacity, 0);
+  transform: translateY(calc(var(--pull, 0px) - 48px));
+}
+.pull-refresh svg { transform: rotate(var(--pull-turn, 0deg)); }
+/* Following the finger takes no transition; letting go, and the refresh, do. */
+.pull-refresh[data-state='idle'],
+.pull-refresh[data-state='refreshing'] { transition: transform 160ms ease-out, opacity 160ms ease-out; }
+.pull-refresh[data-state='armed'],
+.pull-refresh[data-state='refreshing'] { color: var(--blue); border-color: var(--blue); }
+.pull-refresh[data-state='refreshing'] svg { animation: pull-refresh-spin 800ms linear infinite; }
+@keyframes pull-refresh-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+  /* No slide and no spin: the chip just appears in place while a pull or a refresh is under way. */
+  .pull-refresh { transform: translateY(8px); opacity: 1; transition: none; }
+  .pull-refresh[data-state='idle'] { opacity: 0; transition: none; }
+  .pull-refresh svg { transform: none; }
+  .pull-refresh[data-state='refreshing'] svg { animation: none; }
+}
+
 /* Completed toast (src/UndoToast.jsx). Centred near the bottom on a desktop; under 640px it sits
    above the tab bar and left of the New task button, so neither is covered. The title wraps. */
 .undo-toast-region {
