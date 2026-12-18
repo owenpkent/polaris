@@ -31,6 +31,30 @@ export function subscribeRefresh(listener) {
   return () => refreshListeners.delete(listener)
 }
 
+/**
+ * For a card that loads its own server data once and does not poll (the Settings cards): calls
+ * `callback()` when the owner asked for a refresh and when the app comes back from offline, so
+ * the card shows what the server has now. The callback must itself leave alone any field holding
+ * unsaved input and any save in flight, and must not show a loading state over data it has.
+ */
+export function useRefreshSignal(callback) {
+  const callbackRef = useRef(callback)
+  callbackRef.current = callback
+  useEffect(() => {
+    let wasOffline = getOfflineState().offline
+    const unsubscribeRefresh = subscribeRefresh(() => callbackRef.current?.())
+    const unsubscribeOffline = subscribeOffline(() => {
+      const { offline } = getOfflineState()
+      if (wasOffline && !offline) callbackRef.current?.()
+      wasOffline = offline
+    })
+    return () => {
+      unsubscribeRefresh()
+      unsubscribeOffline()
+    }
+  }, [])
+}
+
 let running = null
 
 /**

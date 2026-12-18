@@ -1,6 +1,6 @@
 import { describe, test, expect, vi, beforeEach, afterEach } from 'vitest'
 import { LONG_REQUEST_TIMEOUT_MS, MY_TASKS_QUERY, REQUEST_TIMEOUT_MS, abortReads, createApiClient } from './api'
-import { cacheGet, memoryBackend, setCacheBackend } from './offlineCache'
+import { cacheGet, cachePut, memoryBackend, setCacheBackend } from './offlineCache'
 import { getOfflineState, resetOfflineStatus } from './offlineStatus'
 import { OUTBOX_TIMEOUT_MS, setOutboxBackend } from './outbox'
 import { resetServerClock } from './serverClock'
@@ -18,6 +18,12 @@ function hangingFetch() {
   }))
 }
 
+let queue
+// What is waiting in the outbox (the counter record has no kind).
+async function queuedOps() {
+  return (await queue.entries()).map(([, op]) => op).filter((op) => op?.kind)
+}
+
 // Loads one inbox answer and one task while online (real timers), so the copy holds them.
 async function seed(client) {
   global.fetch.mockResolvedValueOnce(jsonResponse(200, { items: [{ id: 'i_1' }] }))
@@ -33,7 +39,8 @@ async function seed(client) {
 beforeEach(() => {
   global.fetch = vi.fn()
   setCacheBackend(memoryBackend())
-  setOutboxBackend(memoryBackend())
+  queue = memoryBackend()
+  setOutboxBackend(queue)
   resetOfflineStatus()
   localStorage.clear()
   resetServerClock()
@@ -87,13 +94,110 @@ describe('request timeout', () => {
     expect(getOfflineState()).toMatchObject({ offline: true, pending: 1 })
   })
 
-  test('a write that cannot be queued says it was not saved', async () => {
+  test('a write that cannot be queued and was never answered says it may or may not have been saved', async () => {
     vi.useFakeTimers()
     global.fetch = hangingFetch()
     const write = createApiClient('http://x', 'tok').createRule({ name: 'r' })
     const caught = write.catch((err) => err)
     await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS)
-    expect(await caught).toMatchObject({ code: 'network_error', message: expect.stringContaining('not saved') })
+    const err = await caught
+    expect(err).toMatchObject({ code: 'timeout', message: expect.stringContaining('may or may not have been saved') })
+    expect(err.message).not.toMatch(/try again/i)
+  })
+
+  test('a write that failed at once, with no connection, is plainly not saved', async () => {
+    global.fetch.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    await expect(createApiClient('http://x', 'tok').createRule({ name: 'r' })).rejects.toMatchObject({
+      code: 'network_error',
+      message: expect.stringContaining('not saved'),
+    })
+  })
+
+  test('a live-only write answered with a success whose body never arrives is reported as saved, not offline', async () => {
+    vi.useFakeTimers()
+    global.fetch = vi.fn(async () => ({ ok: true, status: 201, text: () => new Promise(() => {}) }))
+    const caught = createApiClient('http://x', 'tok').startChecklist('cl_1', {}).catch((err) => err)
+    await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS)
+    const err = await caught
+    expect(err).toMatchObject({ code: 'answer_lost', status: 201, message: expect.stringContaining('Do not repeat') })
+    expect(err.message).not.toMatch(/try again/i)
+    expect(getOfflineState().offline).toBe(false)
+  })
+
+  test('a task edit answered with a success whose body never arrives is queued once, as it was made', async () => {
+    const client = createApiClient('http://x', 'tok')
+    await seed(client)
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-09-21T10:00:00.000Z'))
+    global.fetch = vi.fn(async () => ({ ok: true, status: 200, text: () => new Promise(() => {}) }))
+
+    const write = client.updateTask(TASK.id, { priority: 'high' })
+    await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS)
+    expect((await write).task).toMatchObject({ id: TASK.id, priority: 'high' })
+    const ops = await queuedOps()
+    expect(ops).toHaveLength(1)
+    expect(ops[0]).toMatchObject({ kind: 'update_task', at: '2026-09-21T10:00:00.000Z', base: TASK.updatedAt })
+    // The server answered, so the app is not offline.
+    expect(getOfflineState().offline).toBe(false)
+  })
+
+  test('a task edit the server refused, whose body never arrives, is not queued', async () => {
+    const client = createApiClient('http://x', 'tok')
+    await seed(client)
+    vi.useFakeTimers()
+    global.fetch = vi.fn(async () => ({ ok: false, status: 400, text: () => new Promise(() => {}) }))
+
+    const caught = client.updateTask(TASK.id, { priority: 'high' }).catch((err) => err)
+    await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS)
+    expect(await caught).toMatchObject({ status: 400, message: 'Request failed (400)' })
+    expect(await queuedOps()).toHaveLength(0)
+  })
+
+  test('a fetch that ignores the abort and answers after the deadline changes nothing', async () => {
+    vi.useFakeTimers()
+    let answer
+    global.fetch = vi.fn(() => new Promise((resolve) => { answer = resolve }))
+    const caught = createApiClient('http://x', 'tok').startChecklist('cl_1', {}).catch((err) => err)
+    await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS)
+    const err = await caught
+    expect(err.code).toBe('timeout')
+    answer({ ok: true, status: 201, text: async () => '{}' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(err.code).toBe('timeout')
+  })
+
+  test('a delayed answer is queued with the time and the version of the edit, not of the deadline', async () => {
+    const client = createApiClient('http://x', 'tok')
+    await seed(client)
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-09-21T10:00:00.000Z'))
+    global.fetch = hangingFetch()
+
+    const write = client.updateTask(TASK.id, { priority: 'high' })
+    await vi.advanceTimersByTimeAsync(5000)
+    // Another device changed the task and a poll cached it before the deadline.
+    await cachePut(`http://x/api/tasks/${TASK.id}`, {
+      task: { ...TASK, priority: 'low', updatedAt: '2026-09-21T10:00:04.000Z' }, subtasks: [], comments: [],
+    })
+    await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS)
+    await write
+
+    const ops = await queuedOps()
+    expect(ops).toHaveLength(1)
+    expect(ops[0].at).toBe('2026-09-21T10:00:00.000Z')
+    expect(ops[0].base).toBe(TASK.updatedAt)
+  })
+
+  test('an edit that fails at once is queued with sensible values', async () => {
+    const client = createApiClient('http://x', 'tok')
+    await seed(client)
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-09-21T10:00:00.000Z'))
+    global.fetch = vi.fn(() => Promise.reject(new TypeError('Failed to fetch')))
+    await client.updateTask(TASK.id, { priority: 'high' })
+    const ops = await queuedOps()
+    expect(ops).toHaveLength(1)
+    expect(ops[0]).toMatchObject({ at: '2026-09-21T10:00:00.000Z', base: TASK.updatedAt })
   })
 
   test('a call with a long timeout is not cut at the default one', async () => {
@@ -114,7 +218,7 @@ describe('request timeout', () => {
     global.fetch = hangingFetch()
     const caught = createApiClient('http://x', 'tok').runSync('github').catch((err) => err)
     await vi.advanceTimersByTimeAsync(LONG_REQUEST_TIMEOUT_MS)
-    expect(await caught).toMatchObject({ code: 'network_error' })
+    expect(await caught).toMatchObject({ code: 'timeout' })
   })
 
   test('the timer is cleared when the answer arrives', async () => {
@@ -153,7 +257,27 @@ describe('abortReads', () => {
     expect(writeSettled).toBe(false)
 
     await vi.advanceTimersByTimeAsync(1)
-    expect(await write).toMatchObject({ code: 'network_error' })
+    expect(await write).toMatchObject({ code: 'timeout' })
+  })
+})
+
+describe('abortReads and the connection test', () => {
+  test('a pending connection test (replay false) survives, an ordinary read does not', async () => {
+    const client = createApiClient('http://x', 'tok')
+    await seed(client)
+    vi.useFakeTimers()
+    global.fetch = vi.fn((url, init) => new Promise((resolve, reject) => {
+      init.signal.addEventListener('abort', () => reject(new DOMException('The operation was aborted.', 'AbortError')), { once: true })
+      if (String(url).endsWith('/api/health')) setTimeout(() => resolve(jsonResponse(200, { ok: true, version: '9' })), 3000)
+    }))
+
+    const check = client.health()
+    const read = client.listInbox()
+    await vi.advanceTimersByTimeAsync(0)
+    abortReads()
+    expect(await read).toEqual({ items: [{ id: 'i_1' }] })
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(await check).toEqual({ ok: true, version: '9' })
   })
 })
 

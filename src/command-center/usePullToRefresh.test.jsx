@@ -214,6 +214,25 @@ describe('usePullToRefresh', () => {
     expect(onRefresh).not.toHaveBeenCalled()
   })
 
+  test('a refresh under way when the hook is disabled does not come back as Refreshing when it is enabled again', async () => {
+    let finish
+    const onRefresh = vi.fn(() => new Promise((resolve) => { finish = resolve }))
+    const { result, rerender } = renderHook(({ enabled }) => usePullToRefresh({ enabled, onRefresh }), { initialProps: { enabled: true } })
+    const target = mount('<p id="target">page</p>')
+    drag(target, FAR)
+    lift(target)
+    expect(result.current.state).toBe('refreshing')
+    await act(async () => {})
+    expect(onRefresh).toHaveBeenCalledTimes(1)
+
+    rerender({ enabled: false })
+    expect(result.current.state).toBe('idle')
+    rerender({ enabled: true })
+    expect(result.current.state).toBe('idle')
+    await act(async () => { finish(true) })
+    expect(result.current.state).toBe('idle')
+  })
+
   test('stops listening when unmounted', () => {
     const onRefresh = vi.fn()
     const { unmount } = renderHook(() => usePullToRefresh({ enabled: true, onRefresh }))

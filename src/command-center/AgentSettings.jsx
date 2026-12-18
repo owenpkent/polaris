@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useConnection } from './ConnectionContext'
 import { useOffline } from './offlineStatus'
+import { useRefreshSignal } from './reconnect'
 import { ErrorBanner } from './shared'
 import { rememberDefaultAgentName } from './defaultAgentName'
 
@@ -40,6 +41,14 @@ export default function AgentSettings() {
   }, [api])
 
   useEffect(() => { if (connected) load() }, [connected, load])
+
+  // A pull to refresh, or the server coming back, loads again. Not while a save is out (its answer
+  // is the newer word), and load keeps a name being typed.
+  const busyRef = useRef(false)
+  busyRef.current = busy
+  useRefreshSignal(() => {
+    if (connected && !busyRef.current) load()
+  })
 
   if (!connected) return null
 

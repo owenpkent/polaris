@@ -4,7 +4,7 @@
 
 import { cacheGet, cachePut } from './offlineCache'
 import { getOfflineState, markOffline, markOnline } from './offlineStatus'
-import { LOCAL_ORIGIN, connectionOrigin, deviceId, flushOutbox, newOpId, newTaskId, nextCachedPosition, queueOfflineWrite } from './outbox'
+import { LOCAL_ORIGIN, captureBase, connectionOrigin, deviceId, flushOutbox, newOpId, newTaskId, nextCachedPosition, queueOfflineWrite } from './outbox'
 import { noteServerTime } from './serverClock'
 import { isNativeApp } from './nativeApp'
 import { notifyTaskChanges } from './taskChanges'
@@ -46,6 +46,11 @@ const GATEWAY_STATUSES = new Set([502, 503, 504])
 
 const UNREACHABLE_MESSAGE = 'Could not reach the Command Center server. Check the URL and make sure it is running.'
 const OFFLINE_WRITE_MESSAGE = 'Offline. This change was not saved. Try again once the server is reachable.'
+// A write that got no answer by its deadline may have reached the server. These say so in plain
+// words and never suggest doing it again, since for a live-only write (no offline queue) that can
+// make a second copy.
+const TIMEOUT_MESSAGE = 'The server did not answer in time. This change may or may not have been saved. Check before doing it again.'
+const ANSWER_LOST_MESSAGE = 'The server saved this change, but its answer did not arrive. Do not repeat it.'
 const LOCAL_MESSAGE = 'Not connected yet. Connect to a server to use this.'
 
 // What a device with no connection shows before it has a copy: an empty task list, which the
@@ -130,13 +135,43 @@ async function send(baseUrl, token, path, { method = 'GET', body, query, offline
   // A text search is typed a letter at a time: keeping each one would fill the copy with noise.
   const cacheable = method === 'GET' && !NEVER_CACHED.includes(path) && !query?.text
   if (local) return localRequest(path, { query, cacheable, offline })
+  const isWrite = method !== 'GET'
+  // A queued write must describe the edit as it was made, not as it stands when the deadline runs
+  // out: the time it started, and the task's version as the copy had it then (outbox.js
+  // captureBase). The read runs beside the request and never delays it.
+  const startedAt = Date.now()
+  const capture = isWrite && offline && offline.kind !== 'create_task' && offline.kind !== 'add_comment'
+    ? captureBase(trimmedBase, offline.taskId)
+    : null
+  const queueNow = async () => {
+    let base
+    if (capture) {
+      // A copy that does not answer must not hold the write: fall back to working it out at queue time.
+      let timer
+      base = await Promise.race([capture, new Promise((resolve) => { timer = setTimeout(resolve, 2000) })])
+      clearTimeout(timer)
+    }
+    return queueOfflineWrite(
+      { ...offline, baseUrl: trimmedBase, myTasksUrl: buildUrl(baseUrl, '/api/tasks', MY_TASKS_QUERY) },
+      startedAt,
+      { base },
+    )
+  }
+
   let response = null
   let text = ''
+  // The response once its headers arrived, kept apart from the body: a status that came back says
+  // the server took the request, whatever happens to the rest of the answer.
+  let arrived = null
+  let bodyLost = false
+  let noAnswer = false
   try {
     // The wait for the answer is bounded, and the body is read inside the same bound. A request
     // that is not answered in time, or is aborted by abortReads, counts as unreachable. A write
     // that timed out may still have reached the server: a queued one is sent again under its op
-    // id, which the server deduplicates.
+    // id (or, for an edit, its original base and time), which makes the repeat harmless.
+    // Requests with `replay: false` (the connection test) are not tracked: a test of another
+    // server must not be cancelled by a reconnect check of this one.
     ;[response, text] = await withTimeout(timeoutMs, async (signal) => {
       const res = await fetch(url, {
         method,
@@ -147,10 +182,20 @@ async function send(baseUrl, token, path, { method = 'GET', body, query, offline
         body: body !== undefined ? JSON.stringify(body) : undefined,
         signal,
       })
+      // A fetch that ignores the signal and settles after the deadline was dealt with changes nothing.
+      if (!signal.aborted) arrived = res
       return [res, await res.text()]
-    }, { track: method === 'GET' ? readsInFlight : undefined })
+    }, { track: method === 'GET' && replay ? readsInFlight : undefined })
   } catch (err) {
-    response = null
+    const got = arrived
+    if (got && isWrite && !GATEWAY_STATUSES.has(got.status)) {
+      // The server answered with a status and the body did not follow.
+      response = got
+      bodyLost = true
+    } else {
+      response = null
+      noAnswer = !got && err?.timedOut === true
+    }
   }
 
   if (!response || GATEWAY_STATUSES.has(response.status)) {
@@ -159,9 +204,8 @@ async function send(baseUrl, token, path, { method = 'GET', body, query, offline
       const cached = await cacheGet(url)
       if (cached) return fromCopy(path, query, cached.data)
     }
-    if (offline) {
-      return queueOfflineWrite({ ...offline, baseUrl: trimmedBase, myTasksUrl: buildUrl(baseUrl, '/api/tasks', MY_TASKS_QUERY) })
-    }
+    if (offline) return queueNow()
+    if (isWrite && noAnswer) throw new ApiError(TIMEOUT_MESSAGE, 'timeout', 0)
     throw new ApiError(method === 'GET' ? UNREACHABLE_MESSAGE : OFFLINE_WRITE_MESSAGE, 'network_error', 0)
   }
   // The server is back. Send what was queued before anything reloads: a view that refetched
@@ -172,6 +216,17 @@ async function send(baseUrl, token, path, { method = 'GET', body, query, offline
     if (wasOffline || (pending > 0 && !lastSync?.failed)) await flushOutbox(trimmedBase, token)
   }
   markOnline()
+
+  if (bodyLost) {
+    // The server answered, and its answer did not finish arriving.
+    if (!response.ok) throw new ApiError(`Request failed (${response.status})`, 'unknown_error', response.status)
+    // An edit the server took is queued as it was made: replaying it is a no-op, and it loses to a
+    // newer edit as a recorded conflict. The queue is not a sign the server is away.
+    if (offline) return queueNow()
+    // Nothing queues a live-only write, and the server did it: say so, so it is not done twice.
+    if (path.startsWith('/api/tasks') && !path.endsWith('/comments')) notifyTaskChanges()
+    throw new ApiError(ANSWER_LOST_MESSAGE, 'answer_lost', response.status)
+  }
 
   // `text` was read above, inside the deadline.
   let data = null

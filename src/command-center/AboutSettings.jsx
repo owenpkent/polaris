@@ -3,6 +3,7 @@ import { useConnection } from './ConnectionContext'
 import { BUILD_INFO } from './buildInfo'
 import { useOffline } from './offlineStatus'
 import { connectionOrigin } from './outbox'
+import { useRefreshSignal } from './reconnect'
 import { describeOffset } from './serverClock'
 import { useServerClock } from './useServerClock'
 import { Notice } from './shared'
@@ -58,6 +59,11 @@ export default function AboutSettings({ build = BUILD_INFO }) {
     api.health().then((res) => { if (live && res?.version) setFresh(res.version) }, () => {})
     return () => { live = false }
   }, [connected, api])
+  // A pull to refresh, or the server coming back, asks again: it may have been updated meanwhile.
+  useRefreshSignal(() => {
+    if (!connected) return
+    api.health().then((res) => { if (res?.version) setFresh(res.version) }, () => {})
+  })
   const version = (connected && fresh) || health?.version
   const server = version ? `v${version}` : connected ? 'Not reached yet' : 'Not connected'
   const relation = clock.state === 'ahead' ? 'ahead of' : 'behind'

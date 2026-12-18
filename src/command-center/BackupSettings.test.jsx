@@ -1,7 +1,8 @@
 import { describe, test, expect, vi, afterEach, beforeEach } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import BackupSettings, { makePassphrase } from './BackupSettings'
-import { markOffline, resetOfflineStatus } from './offlineStatus'
+import { markOffline, markOnline, resetOfflineStatus } from './offlineStatus'
+import { reconnectNow } from './reconnect'
 
 const api = {
   getBackup: vi.fn(),
@@ -297,5 +298,49 @@ describe('BackupSettings safeguards', () => {
     await waitFor(() => expect(submit.disabled).toBe(true))
     finishCheck({ checked: false, message: 'none' })
     await waitFor(() => expect(submit.disabled).toBe(false))
+  })
+})
+
+describe('BackupSettings after a refresh', () => {
+  const probe = { getEvents: async () => ({}) }
+
+  test('shows the server state after a pull to refresh and after the server comes back from offline, with no loading line', async () => {
+    api.getBackup.mockResolvedValue(OFF)
+    render(<BackupSettings />)
+    const card = await screen.findByRole('region', { name: 'Backups' })
+    await waitFor(() => expect(card.textContent).toContain('1 of 14'))
+
+    api.getBackup.mockResolvedValue({ ...OFF, copies: 5 })
+    await act(async () => { await reconnectNow(probe) })
+    await waitFor(() => expect(card.textContent).toContain('5 of 14'))
+    expect(card.textContent).not.toContain('Loading')
+
+    act(() => markOffline())
+    api.getBackup.mockResolvedValue({ ...OFF, copies: 9 })
+    act(() => markOnline())
+    await waitFor(() => expect(card.textContent).toContain('9 of 14'))
+  })
+
+  test('a passphrase being typed is kept when a refresh lands', async () => {
+    api.getBackup.mockResolvedValue(OFF)
+    render(<BackupSettings />)
+    fireEvent.click(await screen.findByRole('button', { name: /Turn on encryption/ }))
+    const form = screen.getByRole('form', { name: 'Turn on backup encryption' })
+    const made = within(form).getByLabelText('Your passphrase').value
+
+    api.getBackup.mockResolvedValue({ ...OFF, copies: 5 })
+    await act(async () => { await reconnectNow(probe) })
+    await waitFor(() => expect(api.getBackup).toHaveBeenCalledTimes(2))
+    expect(screen.getByRole('form', { name: 'Turn on backup encryption' })).toBeTruthy()
+    expect(within(screen.getByRole('form', { name: 'Turn on backup encryption' })).getByLabelText('Your passphrase').value).toBe(made)
+  })
+
+  test('a refresh does not read while something is being sent', async () => {
+    api.getBackup.mockResolvedValue(OFF)
+    api.checkBackup.mockReturnValue(new Promise(() => {}))
+    render(<BackupSettings />)
+    fireEvent.click(await screen.findByRole('button', { name: /Check newest backup/ }))
+    await act(async () => { await reconnectNow(probe) })
+    expect(api.getBackup).toHaveBeenCalledTimes(1)
   })
 })

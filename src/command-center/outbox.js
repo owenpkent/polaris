@@ -226,22 +226,44 @@ const QUEUING_WAIT_MS = 2000
  * Queues one task write and returns what the server would have answered, built from the local
  * copy, so the caller carries on exactly as it does online.
  */
-export function queueOfflineWrite(write, now = Date.now()) {
-  const queued = queueWrite(write, now)
+export function queueOfflineWrite(write, now = Date.now(), { base } = {}) {
+  const queued = queueWrite(write, now, base)
   const settled = queued.then(() => {}, () => {})
   queuing.add(settled)
   settled.then(() => queuing.delete(settled))
   return queued
 }
 
-async function queueWrite({ baseUrl, origin = connectionOrigin(baseUrl), myTasksUrl, kind, taskId, opId = newOpId(), body = {} }, now) {
+/**
+ * The server version of a task as this device has it right now: the `base` an edit made now
+ * would carry. A send that may end up queued after its deadline reads this when it STARTS, in
+ * parallel with the request, and hands it to queueOfflineWrite with the start time. Otherwise
+ * the op would carry the version and time of the moment the deadline ran out: if the server had
+ * taken the edit and another device changed the field meanwhile (and a poll cached that), the
+ * replay would claim to have seen the newer change and to be later than it, and overwrite it.
+ * Resolves to undefined when the copy cannot be read, which queueing treats as "work it out then".
+ * Known limit: serverClock.js corrects times "rising in queue order", so an op queued behind ops
+ * made after it may get a slightly later time than its own. That is still its own minute.
+ */
+export async function captureBase(baseUrl, taskId) {
+  try {
+    const existing = await findCachedTask(baseUrl, taskId)
+    return existing && !existing.offlineCreated ? existing.updatedAt ?? null : null
+  } catch {
+    return undefined
+  }
+}
+
+async function queueWrite({ baseUrl, origin = connectionOrigin(baseUrl), myTasksUrl, kind, taskId, opId = newOpId(), body = {} }, now, capturedBase) {
   const at = new Date(now).toISOString()
   // The place in the queue is taken first, before anything else is awaited, so two writes are
   // sent in the order they were made even when the second one's lookups below finish first.
   const key = await nextQueueKey()
   const existing = kind === 'create_task' ? null : await findCachedTask(baseUrl, taskId)
-  // A task this device made offline has no server version to compare against yet.
-  const base = existing && !existing.offlineCreated ? existing.updatedAt ?? null : null
+  // A task this device made offline has no server version to compare against yet. A version read
+  // when the edit was made (captureBase) beats the one in the copy now. The preview below still
+  // uses the copy as it is now.
+  const base = capturedBase !== undefined ? capturedBase : existing && !existing.offlineCreated ? existing.updatedAt ?? null : null
 
   let opBody = body
   if (kind === 'create_task') {

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Copy, Lock, LockOpen, Play, ShieldCheck } from 'lucide-react'
 import { useConnection } from './ConnectionContext'
 import { useOffline } from './offlineStatus'
+import { useRefreshSignal } from './reconnect'
 import { ConfirmButton, ErrorBanner, Notice } from './shared'
 
 // 18 random bytes are 144 bits. Made here, in the browser, which has to show it to the owner anyway:
@@ -162,6 +163,15 @@ export default function BackupSettings() {
   }, [api])
 
   useEffect(() => { if (connected) load() }, [connected, load])
+
+  // A pull to refresh, or the server coming back, loads again. Not while something here is being
+  // sent (the answer to that is the newer word). The passphrase form keeps its own state, which a
+  // load never touches, and no loading state is shown over what the card already has.
+  const busyRef = useRef(null)
+  busyRef.current = busy
+  useRefreshSignal(() => {
+    if (connected && !busyRef.current) load()
+  })
 
   // Back up now answers at once and the job runs behind it: look again while it is running.
   const running = Boolean(state?.job?.running)

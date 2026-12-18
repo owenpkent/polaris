@@ -408,3 +408,28 @@ test('an offline reorder loses to a newer move of the same task, and wins over a
   assert.deepEqual(won.conflicts.map((x) => x.field), ['position']);
   assert.deepEqual(store.searchTasks({ orderBy: 'position' }).map((t) => t.title), ['a', 'c', 'b']);
 });
+
+test('a replay of an edit the server already took changes nothing, and a newer edit made after it is kept', () => {
+  const { store, setNow } = storeAt('2026-09-21T08:00:00.000Z');
+  const task = store.createTask({ title: 'Original' });
+  // The phone's live write is applied at 10:00, but its answer never arrives, so it is queued as it was made.
+  setNow('2026-09-21T10:00:00.000Z');
+  store.updateTask(task.id, { title: 'From the phone' });
+  const replay = (opId: string) => op({ opId, kind: 'update_task', taskId: task.id, base: task.updatedAt, at: '2026-09-21T10:00:00.000Z', body: { title: 'From the phone' } });
+
+  setNow('2026-09-21T10:00:15.000Z');
+  const [same] = applyOutbox(store, [replay('op_replay_one')]);
+  assert.notEqual(same.status, 'conflict');
+  assert.equal(store.requireTask(task.id).title, 'From the phone');
+  assert.equal(store.taskHistory(task.id).filter((e) => e.kind === 'task.sync_conflict').length, 0);
+
+  // Another device then changes the title. A second replay of the old edit, with its own time
+  // and base, loses to it as a recorded conflict, however late it arrives.
+  setNow('2026-09-21T10:00:20.000Z');
+  store.updateTask(task.id, { title: 'From the PC' });
+  setNow('2026-09-21T10:00:40.000Z');
+  const [late] = applyOutbox(store, [replay('op_replay_two')]);
+  assert.equal(late.status, 'conflict');
+  assert.equal(store.requireTask(task.id).title, 'From the PC');
+  assert.equal(store.taskHistory(task.id).filter((e) => e.kind === 'task.sync_conflict').length, 1);
+});

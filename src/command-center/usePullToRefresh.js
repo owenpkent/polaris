@@ -151,6 +151,9 @@ export function usePullToRefresh({ enabled, onRefresh }) {
       document.removeEventListener('touchmove', onTouchMove)
       document.removeEventListener('touchend', onTouchEnd)
       document.removeEventListener('touchcancel', cancel)
+      // A pull or a refresh left in the view would come back on the next enable, with no timer
+      // left to clear it.
+      setView((cur) => (cur.state === 'idle' && cur.pull === 0 ? cur : { state: 'idle', pull: 0 }))
     }
   }, [enabled])
 

@@ -16,10 +16,17 @@ export function withTimeout(timeoutMs, run, { track } = {}) {
   if (track) track.add(controller)
   let timer
   let onAbort
+  let timedOut = false
+  // The rejection says whether the deadline ran out (`timedOut`) or the controller was aborted
+  // from outside. `run` should ignore its own late results once `signal.aborted` is true: the
+  // caller has by then dealt with the outcome.
   const aborted = new Promise((_, reject) => {
-    onAbort = () => reject(new Error('The request was cancelled.'))
+    onAbort = () => reject(Object.assign(new Error('The request was cancelled.'), { timedOut }))
     controller.signal.addEventListener('abort', onAbort, { once: true })
-    timer = setTimeout(() => controller.abort(), timeoutMs)
+    timer = setTimeout(() => {
+      timedOut = true
+      controller.abort()
+    }, timeoutMs)
   })
   const attempt = (async () => run(controller.signal))()
   // If the deadline wins, whatever the fetch later does with its answer is not an unhandled error.
