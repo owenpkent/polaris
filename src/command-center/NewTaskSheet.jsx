@@ -29,7 +29,8 @@ function linkLabel(url) {
 }
 
 // The phone's "new task" dialog, opened by the floating Add task button on My tasks. Title, a due
-// date picked from chips or the calendar, a repeat rule, project, and notes. Enter in the title
+// date picked from chips or the calendar, a repeat rule, project, and notes. A new draft is due
+// today, the same as the toolbar's Add task on a wide screen; No date is one chip away. Enter in the title
 // opens "When is it due?" (AddDuePanel.jsx) in place of the form, as the desktop's inline row does;
 // Done there sets the date, and the repeat made with it, and comes back to the form with Create
 // focused. Back keeps what was picked, as leaving a picker does (CONTRIBUTING.md, "Leaving an
@@ -113,7 +114,9 @@ export default function NewTaskSheet({ open, onClose, onCreate, projects = [], o
       clearNewTaskDraft()
       draftRef.current += 1
       setTitle(initialRef.current?.title || '')
-      setDueAt(null)
+      // A new task is for today unless the owner says otherwise (No date is one tap away); the
+      // toolbar's Add task on a wide screen starts on today as well. A kept draft keeps its own.
+      setDueAt(getDueBounds().today)
       setRecurrence('')
       setCustomRepeat(false)
       setProjectId('')
