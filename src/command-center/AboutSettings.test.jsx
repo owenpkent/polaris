@@ -219,4 +219,21 @@ describe('AboutSettings after a refresh', () => {
     await act(async () => { await reconnectNow({ getEvents: async () => ({}) }) })
     await waitFor(() => expect(row('Server')).toBe('v2.1.0'))
   })
+
+  test('a refresh answer from the previous server does not replace the current server\'s version', async () => {
+    let release
+    const first = vi.fn().mockResolvedValueOnce({ version: '1.0.0' }).mockReturnValueOnce(new Promise((resolve) => { release = resolve }))
+    connection = { ...fresh(), health: null, api: { health: first } }
+    const { rerender } = render(<AboutSettings />)
+    await waitFor(() => expect(row('Server')).toBe('v1.0.0'))
+    await act(async () => { await reconnectNow({ getEvents: async () => ({}) }) })
+    await waitFor(() => expect(first).toHaveBeenCalledTimes(2))
+
+    connection = { ...fresh(), health: null, api: { health: vi.fn().mockResolvedValue({ version: '2.0.0' }) } }
+    rerender(<AboutSettings />)
+    await waitFor(() => expect(row('Server')).toBe('v2.0.0'))
+
+    await act(async () => { release({ version: '1.1.0' }) })
+    expect(row('Server')).toBe('v2.0.0')
+  })
 })

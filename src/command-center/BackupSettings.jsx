@@ -153,12 +153,26 @@ export default function BackupSettings() {
   const [message, setMessage] = useState(null)
   const openButton = useRef(null)
 
+  // A load that started before a change here and answers after it carries the state from before
+  // the change. Every change bumps this when it starts and again when it succeeds, and a load
+  // that finds it moved (or the card gone) drops both its answer and its error.
+  const generation = useRef(0)
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
+
   const load = useCallback(async () => {
+    const started = generation.current
+    const current = () => mounted.current && generation.current === started
     try {
-      setState(await api.getBackup())
+      const next = await api.getBackup()
+      if (!current()) return
+      setState(next)
       setError(null)
     } catch (err) {
-      setError(err.message)
+      if (current()) setError(err.message)
     }
   }, [api])
 
@@ -194,11 +208,13 @@ export default function BackupSettings() {
   if (!connected) return null
 
   async function run(name, action, done) {
+    generation.current += 1
     setBusy(name)
     setError(null)
     setMessage(null)
     try {
       const result = await action()
+      generation.current += 1
       if (done) done(result)
     } catch (err) {
       setError(err.message)

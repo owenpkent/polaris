@@ -335,6 +335,29 @@ describe('BackupSettings after a refresh', () => {
     expect(within(screen.getByRole('form', { name: 'Turn on backup encryption' })).getByLabelText('Your passphrase').value).toBe(made)
   })
 
+  test('a refresh that started before a change and answers after it does not put the old state back', async () => {
+    api.getBackup.mockResolvedValue(ON)
+    render(<BackupSettings />)
+    const card = await screen.findByRole('region', { name: 'Backups' })
+    await screen.findByRole('button', { name: 'Turn off encryption' })
+
+    let release
+    api.getBackup.mockReturnValueOnce(new Promise((resolve) => { release = resolve }))
+    await act(async () => { await reconnectNow(probe) })
+    expect(api.getBackup).toHaveBeenCalledTimes(2)
+
+    api.disableBackupEncryption.mockResolvedValue(OFF)
+    fireEvent.click(screen.getByRole('button', { name: 'Turn off encryption' }))
+    fireEvent.click(button('Make new backups readable?'))
+    await screen.findByText(/still need their passphrase/)
+    expect(card.textContent).toContain('backups are readable files')
+
+    // The old read lands now, with the state from before the change.
+    await act(async () => { release(ON) })
+    expect(card.textContent).toContain('backups are readable files')
+    expect(screen.queryByRole('button', { name: 'Turn off encryption' })).toBeNull()
+  })
+
   test('a refresh does not read while something is being sent', async () => {
     api.getBackup.mockResolvedValue(OFF)
     api.checkBackup.mockReturnValue(new Promise(() => {}))

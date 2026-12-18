@@ -433,3 +433,19 @@ test('a replay of an edit the server already took changes nothing, and a newer e
   assert.equal(store.requireTask(task.id).title, 'From the PC');
   assert.equal(store.taskHistory(task.id).filter((e) => e.kind === 'task.sync_conflict').length, 1);
 });
+
+test('two edits from one device, sent in the order they were made with the same base, end on the later one', () => {
+  // What the dashboard queues for "save title A, then save title B" while offline: one device, both
+  // edits made against the version before either, A at +0s and B at +5s, sent A then B.
+  const { store, setNow } = storeAt('2026-09-21T08:00:00.000Z');
+  const task = store.createTask({ title: 'Original' });
+  setNow('2026-09-21T12:00:00.000Z');
+  const edit = (opId: string, at: string, title: string) => op({ opId, kind: 'update_task', taskId: task.id, base: task.updatedAt, at, body: { title } });
+  const results = applyOutbox(store, [
+    edit('op_aaaaaaaa', '2026-09-21T10:00:00.000Z', 'A'),
+    edit('op_bbbbbbbb', '2026-09-21T10:00:05.000Z', 'B'),
+  ]);
+  assert.deepEqual(results.map((r) => r.status), ['applied', 'applied']);
+  assert.equal(store.requireTask(task.id).title, 'B');
+  assert.equal(store.taskHistory(task.id).filter((e) => e.kind === 'task.sync_conflict').length, 0);
+});

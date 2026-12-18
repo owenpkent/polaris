@@ -22,7 +22,7 @@ export default function AgentSettings() {
   // The saved name as of the last load, so a load that lands while the owner is typing keeps
   // what they typed instead of replacing it.
   const savedRef = useRef(null)
-  // Bumped by every save, so a read that started before a save cannot then undo it.
+  // Bumped when a save starts and when it succeeds, so a read that started before it cannot then undo it.
   const savesRef = useRef(0)
 
   const load = useCallback(async () => {
@@ -36,7 +36,8 @@ export default function AgentSettings() {
       setDraft((current) => (current === before ? res.defaultAgentName : current))
       setError(null)
     } catch (err) {
-      setError(err.message)
+      // A read from before a save has nothing to say about the state after it.
+      if (savesRef.current === saves) setError(err.message)
     }
   }, [api])
 
@@ -63,6 +64,7 @@ export default function AgentSettings() {
     setError(null)
     try {
       const res = await api.updateAgentSettings({ defaultAgentName: next })
+      savesRef.current += 1
       savedRef.current = res.defaultAgentName
       setSaved(res.defaultAgentName)
       setDraft(res.defaultAgentName)

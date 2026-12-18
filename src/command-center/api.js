@@ -4,7 +4,7 @@
 
 import { cacheGet, cachePut } from './offlineCache'
 import { getOfflineState, markOffline, markOnline } from './offlineStatus'
-import { LOCAL_ORIGIN, captureBase, connectionOrigin, deviceId, flushOutbox, newOpId, newTaskId, nextCachedPosition, queueOfflineWrite } from './outbox'
+import { LOCAL_ORIGIN, beginSend, captureBase, connectionOrigin, deviceId, endSend, flushOutbox, markArrived, newOpId, newTaskId, nextCachedPosition, queueOfflineWrite } from './outbox'
 import { noteServerTime } from './serverClock'
 import { isNativeApp } from './nativeApp'
 import { notifyTaskChanges } from './taskChanges'
@@ -51,6 +51,9 @@ const OFFLINE_WRITE_MESSAGE = 'Offline. This change was not saved. Try again onc
 // make a second copy.
 const TIMEOUT_MESSAGE = 'The server did not answer in time. This change may or may not have been saved. Check before doing it again.'
 const ANSWER_LOST_MESSAGE = 'The server saved this change, but its answer did not arrive. Do not repeat it.'
+// For a POST that changes nothing (`readOnly`, such as an import preview): a lost answer there is
+// safe to try again, so it must not claim the server saved anything.
+const NOTHING_CHANGED_MESSAGE = 'The server did not answer in time. Nothing was changed, so this can be tried again.'
 const LOCAL_MESSAGE = 'Not connected yet. Connect to a server to use this.'
 
 // What a device with no connection shows before it has a copy: an empty task list, which the
@@ -129,7 +132,20 @@ async function request(baseUrl, token, path, options = {}) {
   }
 }
 
-async function send(baseUrl, token, path, { method = 'GET', body, query, offline, replay = true, local = false, timeoutMs = REQUEST_TIMEOUT_MS } = {}) {
+// A queueable write takes a ticket when its request starts, so its place in the offline queue is
+// the order the requests started in (outbox.js beginSend). The ticket is handed back only after
+// sendOnce has settled, which is after any queueing has finished: a send that is queued behind
+// another has to be in the queue before the one in front of it counts as done.
+async function send(baseUrl, token, path, options = {}) {
+  const ticket = (options.method || 'GET') !== 'GET' && options.offline && !options.local ? beginSend() : null
+  try {
+    return await sendOnce(ticket, baseUrl, token, path, options)
+  } finally {
+    endSend(ticket)
+  }
+}
+
+async function sendOnce(ticket, baseUrl, token, path, { method = 'GET', body, query, offline, replay = true, local = false, timeoutMs = REQUEST_TIMEOUT_MS, readOnly = false } = {}) {
   const url = buildUrl(baseUrl, path, query)
   const trimmedBase = connectionOrigin(baseUrl)
   // A text search is typed a letter at a time: keeping each one would fill the copy with noise.
@@ -154,7 +170,7 @@ async function send(baseUrl, token, path, { method = 'GET', body, query, offline
     return queueOfflineWrite(
       { ...offline, baseUrl: trimmedBase, myTasksUrl: buildUrl(baseUrl, '/api/tasks', MY_TASKS_QUERY) },
       startedAt,
-      { base },
+      { base, ticket },
     )
   }
 
@@ -205,13 +221,23 @@ async function send(baseUrl, token, path, { method = 'GET', body, query, offline
       if (cached) return fromCopy(path, query, cached.data)
     }
     if (offline) return queueNow()
+    if (isWrite && noAnswer && readOnly) throw new ApiError(NOTHING_CHANGED_MESSAGE, 'timeout', 0)
     if (isWrite && noAnswer) throw new ApiError(TIMEOUT_MESSAGE, 'timeout', 0)
     throw new ApiError(method === 'GET' ? UNREACHABLE_MESSAGE : OFFLINE_WRITE_MESSAGE, 'network_error', 0)
   }
   // The server is back. Send what was queued before anything reloads: a view that refetched
   // first would show the server's older state and the offline edits would flicker away.
   // A batch the server refused is not retried on every request. The banner offers Try again.
-  if (replay) {
+  // An edit the server took, whose answer did not finish arriving, is queued as it was made:
+  // replaying it is a no-op, and it loses to a newer edit as a recorded conflict. It goes into the
+  // queue here, in its own place and before anything waiting on this write is let go, so a write
+  // queued behind it is still sent after it. This send does not flush: the next request does, and
+  // a connection that has just dropped an answer is not asked to carry the queue as well.
+  const savedUnheard = bodyLost && response.ok && Boolean(offline)
+  const queuedUnheard = savedUnheard ? await queueNow() : undefined
+  // This write has its answer, so a flush must not wait for it (it may be the one flushing).
+  markArrived(ticket)
+  if (replay && !savedUnheard) {
     const { offline: wasOffline, pending, lastSync } = getOfflineState()
     if (wasOffline || (pending > 0 && !lastSync?.failed)) await flushOutbox(trimmedBase, token)
   }
@@ -220,9 +246,10 @@ async function send(baseUrl, token, path, { method = 'GET', body, query, offline
   if (bodyLost) {
     // The server answered, and its answer did not finish arriving.
     if (!response.ok) throw new ApiError(`Request failed (${response.status})`, 'unknown_error', response.status)
-    // An edit the server took is queued as it was made: replaying it is a no-op, and it loses to a
-    // newer edit as a recorded conflict. The queue is not a sign the server is away.
-    if (offline) return queueNow()
+    // Queued above. The queue is not a sign the server is away.
+    if (savedUnheard) return queuedUnheard
+    // A POST that changes nothing (a preview) has nothing to repeat by mistake.
+    if (readOnly) throw new ApiError(NOTHING_CHANGED_MESSAGE, 'timeout', 0)
     // Nothing queues a live-only write, and the server did it: say so, so it is not done twice.
     if (path.startsWith('/api/tasks') && !path.endsWith('/comments')) notifyTaskChanges()
     throw new ApiError(ANSWER_LOST_MESSAGE, 'answer_lost', response.status)
@@ -338,7 +365,7 @@ export function createApiClient(baseUrl, token, { local = false } = {}) {
     // Bulk import from pasted text or a file (POST /api/tasks/import). dryRun answers with the
     // parsed rows and any problems and creates nothing. Live only, with no `offline` kind: a
     // batch of new tasks is not something to replay against a server that may have moved on.
-    importTasks: (payload) => call('/api/tasks/import', { method: 'POST', body: payload, timeoutMs: LONG_REQUEST_TIMEOUT_MS }),
+    importTasks: (payload) => call('/api/tasks/import', { method: 'POST', body: payload, timeoutMs: LONG_REQUEST_TIMEOUT_MS, readOnly: payload?.dryRun === true }),
     moveTask: (id, payload) => call(`/api/tasks/${encodeURIComponent(id)}/move`, { method: 'POST', body: payload, offline: { kind: 'move_task', taskId: id, body: payload } }),
     addComment: (id, body) => {
       const ident = { opId: newOpId(), deviceId: deviceId() }
@@ -390,7 +417,7 @@ export function createApiClient(baseUrl, token, { local = false } = {}) {
     createRule: (payload) => call('/api/rules', { method: 'POST', body: payload }),
     updateRule: (id, payload) => call(`/api/rules/${encodeURIComponent(id)}`, { method: 'PATCH', body: payload }),
     deleteRule: (id) => call(`/api/rules/${encodeURIComponent(id)}`, { method: 'DELETE' }),
-    runRules: (payload) => call('/api/rules/run', { method: 'POST', body: payload, timeoutMs: LONG_REQUEST_TIMEOUT_MS }),
+    runRules: (payload) => call('/api/rules/run', { method: 'POST', body: payload, timeoutMs: LONG_REQUEST_TIMEOUT_MS, readOnly: payload?.dryRun === true }),
 
     getDigest: () => call('/api/digest'),
 

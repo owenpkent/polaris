@@ -124,6 +124,32 @@ describe('request timeout', () => {
     expect(getOfflineState().offline).toBe(false)
   })
 
+  test('an import preview whose answer body never arrives says nothing was changed and can be tried again', async () => {
+    vi.useFakeTimers()
+    global.fetch = vi.fn(async () => ({ ok: true, status: 200, text: () => new Promise(() => {}) }))
+    const caught = createApiClient('http://x', 'tok').importTasks({ text: 'a', format: 'text', dryRun: true }).catch((err) => err)
+    await vi.advanceTimersByTimeAsync(LONG_REQUEST_TIMEOUT_MS)
+    const err = await caught
+    expect(err).toMatchObject({ code: 'timeout', message: expect.stringContaining('Nothing was changed') })
+    expect(err.message).not.toMatch(/do not repeat|saved/i)
+  })
+
+  test('an import preview nobody answers says nothing was changed', async () => {
+    vi.useFakeTimers()
+    global.fetch = hangingFetch()
+    const caught = createApiClient('http://x', 'tok').importTasks({ text: 'a', format: 'text', dryRun: true }).catch((err) => err)
+    await vi.advanceTimersByTimeAsync(LONG_REQUEST_TIMEOUT_MS)
+    expect(await caught).toMatchObject({ code: 'timeout', message: expect.stringContaining('Nothing was changed') })
+  })
+
+  test('a real import whose answer body never arrives still says it was saved', async () => {
+    vi.useFakeTimers()
+    global.fetch = vi.fn(async () => ({ ok: true, status: 200, text: () => new Promise(() => {}) }))
+    const caught = createApiClient('http://x', 'tok').importTasks({ text: 'a', format: 'text', dryRun: false }).catch((err) => err)
+    await vi.advanceTimersByTimeAsync(LONG_REQUEST_TIMEOUT_MS)
+    expect(await caught).toMatchObject({ code: 'answer_lost', message: expect.stringContaining('Do not repeat') })
+  })
+
   test('a task edit answered with a success whose body never arrives is queued once, as it was made', async () => {
     const client = createApiClient('http://x', 'tok')
     await seed(client)

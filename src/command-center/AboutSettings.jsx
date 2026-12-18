@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useConnection } from './ConnectionContext'
 import { BUILD_INFO } from './buildInfo'
 import { useOffline } from './offlineStatus'
@@ -51,18 +51,27 @@ export default function AboutSettings({ build = BUILD_INFO }) {
   }, [])
   const old = offline || !connected || !Number.isFinite(checkedAt) || Math.abs(Date.now() - checkedAt) > OLD_READING_MS
   const [fresh, setFresh] = useState(null)
+  // Counts the connections this card has had. An answer belongs to the connection that asked, so
+  // one that arrives after the server (or the sign-in) changed is dropped, whichever path asked.
+  const connectionGeneration = useRef(0)
+  const askHealth = (client) => {
+    const generation = connectionGeneration.current
+    client.health().then((res) => {
+      if (connectionGeneration.current === generation && res?.version) setFresh(res.version)
+    }, () => {})
+  }
   useEffect(() => {
     // A different server, or none, starts from its own health check, never the last one's answer.
+    connectionGeneration.current += 1
     setFresh(null)
     if (!connected) return undefined
-    let live = true
-    api.health().then((res) => { if (live && res?.version) setFresh(res.version) }, () => {})
-    return () => { live = false }
+    askHealth(api)
+    return () => { connectionGeneration.current += 1 }
   }, [connected, api])
   // A pull to refresh, or the server coming back, asks again: it may have been updated meanwhile.
   useRefreshSignal(() => {
     if (!connected) return
-    api.health().then((res) => { if (res?.version) setFresh(res.version) }, () => {})
+    askHealth(api)
   })
   const version = (connected && fresh) || health?.version
   const server = version ? `v${version}` : connected ? 'Not reached yet' : 'Not connected'

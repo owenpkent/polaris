@@ -121,6 +121,79 @@ async function nextQueueKey() {
   return `${String(ms).padStart(15, '0')}-${String(seq).padStart(6, '0')}-${pageKeyId}`
 }
 
+// Writes that have started and not settled, in the order they started (api.js send). A write's
+// place in the queue follows when its request STARTED, not when it gave up: when an earlier write
+// is still out (hanging until its deadline) and a later one fails at once and is queued, the later
+// one reserves the earlier one's place first, so the earlier one is sent first and the newer edit
+// wins on the server. Places are only reserved when something is being queued behind a write that
+// is still out, so an ordinary online save touches no storage here.
+let sendCounter = 0
+const sendsOut = new Set()
+// Keys are issued one after the other in call order, so a place reserved first sorts first. The
+// chain survives a rejection, so one failed storage write does not block the ones after it.
+let keyChain = Promise.resolve()
+// The longest a flush waits for a write that is still out with others queued behind it. The
+// request deadline is 15 s (api.js REQUEST_TIMEOUT_MS), so this lets it end on its own.
+export const SENDS_OUT_WAIT_MS = 20000
+
+function issueKey() {
+  const next = keyChain.then(nextQueueKey)
+  keyChain = next.catch(() => {})
+  return next
+}
+
+/** Marks the start of a write's request. Returns the ticket to give queueOfflineWrite and endSend. */
+export function beginSend() {
+  let done
+  const settled = new Promise((resolve) => { done = resolve })
+  const ticket = { n: ++sendCounter, key: null, arrived: false, settled, done }
+  sendsOut.add(ticket)
+  return ticket
+}
+
+/** The send is over: the write was answered, refused, or its queueing has finished. */
+export function endSend(ticket) {
+  if (!ticket) return
+  sendsOut.delete(ticket)
+  ticket.done()
+}
+
+/**
+ * The server answered this write, and anything it had to queue is queued (api.js send). A flush
+ * must not wait for it any longer, and one that is waiting is let go here: the send that owns this
+ * ticket may itself be waiting for that flush, and neither would move until the backstop ran out.
+ * endSend still follows once the send is over.
+ */
+export function markArrived(ticket) {
+  if (!ticket) return
+  ticket.arrived = true
+  ticket.done()
+}
+
+function reserveKey(ticket) {
+  if (ticket.key === null) {
+    ticket.key = issueKey()
+    ticket.key.catch(() => {})
+  }
+  return ticket.key
+}
+
+// The key for a write being queued. Every write still out that started before it (all of them when
+// `ticket` is undefined) is given its key first, in start order, then this write takes its own.
+// All of that happens before the first await, so two writes queued together keep this order.
+async function placeFor(ticket) {
+  const earlier = [...sendsOut].filter((t) => !ticket || t.n < ticket.n).sort((a, b) => a.n - b.n)
+  for (const t of earlier) reserveKey(t)
+  if (!ticket) return issueKey()
+  const reserved = reserveKey(ticket)
+  try {
+    return await reserved
+  } catch {
+    // A reserved place that could not be made is not a reason to lose the write.
+    return issueKey()
+  }
+}
+
 // An entry with no origin was queued before edits were stamped. Nothing says where it belongs,
 // so it is never sent. The counter record has no origin either, which is what keeps it out of
 // the list.
@@ -226,8 +299,8 @@ const QUEUING_WAIT_MS = 2000
  * Queues one task write and returns what the server would have answered, built from the local
  * copy, so the caller carries on exactly as it does online.
  */
-export function queueOfflineWrite(write, now = Date.now(), { base } = {}) {
-  const queued = queueWrite(write, now, base)
+export function queueOfflineWrite(write, now = Date.now(), { base, ticket } = {}) {
+  const queued = queueWrite(write, now, base, ticket)
   const settled = queued.then(() => {}, () => {})
   queuing.add(settled)
   settled.then(() => queuing.delete(settled))
@@ -242,8 +315,10 @@ export function queueOfflineWrite(write, now = Date.now(), { base } = {}) {
  * taken the edit and another device changed the field meanwhile (and a poll cached that), the
  * replay would claim to have seen the newer change and to be later than it, and overwrite it.
  * Resolves to undefined when the copy cannot be read, which queueing treats as "work it out then".
- * Known limit: serverClock.js corrects times "rising in queue order", so an op queued behind ops
- * made after it may get a slightly later time than its own. That is still its own minute.
+ * A write's place in the queue is the order its request started (beginSend, placeFor), so
+ * serverClock.js, which makes times rise in queue order, only ever lifts an op above ops made
+ * before it. The limit that remains: the order is known within this page only. A write made by
+ * another tab of the same device is ordered by the key it was given when it was queued.
  */
 export async function captureBase(baseUrl, taskId) {
   try {
@@ -254,11 +329,12 @@ export async function captureBase(baseUrl, taskId) {
   }
 }
 
-async function queueWrite({ baseUrl, origin = connectionOrigin(baseUrl), myTasksUrl, kind, taskId, opId = newOpId(), body = {} }, now, capturedBase) {
+async function queueWrite({ baseUrl, origin = connectionOrigin(baseUrl), myTasksUrl, kind, taskId, opId = newOpId(), body = {} }, now, capturedBase, ticket) {
   const at = new Date(now).toISOString()
   // The place in the queue is taken first, before anything else is awaited, so two writes are
-  // sent in the order they were made even when the second one's lookups below finish first.
-  const key = await nextQueueKey()
+  // sent in the order they were made even when the second one's lookups below finish first. Writes
+  // that started earlier and are still out take their places before this one (placeFor).
+  const key = await placeFor(ticket)
   const existing = kind === 'create_task' ? null : await findCachedTask(baseUrl, taskId)
   // A task this device made offline has no server version to compare against yet. A version read
   // when the edit was made (captureBase) beats the one in the copy now. The preview below still
@@ -410,6 +486,19 @@ async function doFlush(origin, token) {
   if (queuing.size) {
     let timer
     await Promise.race([Promise.all([...queuing]), new Promise((resolve) => { timer = setTimeout(resolve, QUEUING_WAIT_MS) })])
+    clearTimeout(timer)
+  }
+  // A write still out with others queued behind it (they hold its place) goes first: sending
+  // the ones behind it now would put it after them. It settles when its answer comes or it is
+  // queued, so the wait is capped by the request deadline, with SENDS_OUT_WAIT_MS as a backstop.
+  // One that already has its answer is not waited for: the send that is flushing may be it.
+  const waitUntil = Date.now() + SENDS_OUT_WAIT_MS
+  for (;;) {
+    const out = [...sendsOut].filter((t) => t.key !== null && !t.arrived)
+    const left = waitUntil - Date.now()
+    if (!out.length || left <= 0) break
+    let timer
+    await Promise.race([Promise.all(out.map((t) => t.settled)), new Promise((resolve) => { timer = setTimeout(resolve, left) })])
     clearTimeout(timer)
   }
 
