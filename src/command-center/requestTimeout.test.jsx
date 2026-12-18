@@ -142,6 +142,16 @@ describe('request timeout', () => {
     expect(await caught).toMatchObject({ code: 'timeout', message: expect.stringContaining('Nothing was changed') })
   })
 
+  test('a backup check whose answer body never arrives says nothing was changed and can be tried again', async () => {
+    vi.useFakeTimers()
+    global.fetch = vi.fn(async () => ({ ok: true, status: 200, text: () => new Promise(() => {}) }))
+    const caught = createApiClient('http://x', 'tok').checkBackup().catch((err) => err)
+    await vi.advanceTimersByTimeAsync(LONG_REQUEST_TIMEOUT_MS)
+    const err = await caught
+    expect(err).toMatchObject({ code: 'timeout', message: expect.stringContaining('Nothing was changed') })
+    expect(err.message).not.toMatch(/do not repeat|saved/i)
+  })
+
   test('a real import whose answer body never arrives still says it was saved', async () => {
     vi.useFakeTimers()
     global.fetch = vi.fn(async () => ({ ok: true, status: 200, text: () => new Promise(() => {}) }))

@@ -92,7 +92,7 @@ describe('the order writes are queued in', () => {
     expect(Date.parse(ops[0].at)).toBeLessThan(Date.parse(ops[1].at))
   })
 
-  test('a flush asked for while the first write is still out sends nothing until it settles, then A and B in order', async () => {
+  test('a flush asked for while the first write is still out sends nothing and does not wait, and the next one sends A and B in order', async () => {
     const client = createApiClient('http://x', 'tok')
     await seed(client)
     vi.useFakeTimers()
@@ -103,14 +103,14 @@ describe('the order writes are queued in', () => {
     await vi.advanceTimersByTimeAsync(5000)
     await client.updateTask(TASK.id, { title: 'B' })
     // B is queued behind A, which is still out and holds its place.
-    const flushed = flushOutbox('http://x', 'tok')
-    await vi.advanceTimersByTimeAsync(5000)
+    // The flush comes straight back with B left in the queue: no request is held for A.
+    await flushOutbox('http://x', 'tok')
     expect(posted).toHaveLength(0)
     expect(global.fetch.mock.calls.filter(([url]) => String(url).includes('/api/events'))).toHaveLength(0)
 
     await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS)
     await first
-    await flushed
+    await flushOutbox('http://x', 'tok')
     expect(posted).toHaveLength(1)
     expect(posted[0].ops.map((o) => o.body.title)).toEqual(['A', 'B'])
   })
@@ -182,10 +182,10 @@ describe('the order writes are queued in', () => {
     expect(Date.parse(posted[0].ops[0].at)).toBeLessThan(Date.parse(posted[0].ops[1].at))
   })
 
-  // Two writes are out with a third queued behind them. The first is answered and starts the
-  // flush, which waits for the second. When the second is answered it waits for that same flush,
-  // so the flush has to be let go by the answer, not by the send being over.
-  test('a flush waiting for a write is let go when that write is answered', async () => {
+  // Two writes are out with a third queued behind them. The first is answered and flushes, which
+  // sends nothing while the second still holds its place. The second is answered and flushes in
+  // its turn: its own place must not hold that flush back, or its send would never end.
+  test('a write that is answered does not hold back its own flush', async () => {
     const client = createApiClient('http://x', 'tok')
     await seed(client)
     vi.useFakeTimers()
@@ -215,12 +215,47 @@ describe('the order writes are queued in', () => {
     await client.updateTask(TASK.id, { title: 'B' })
     answers[0]()
     await vi.advanceTimersByTimeAsync(100)
-    expect(posted).toHaveLength(0) // the flush is waiting for the second write
+    expect(posted).toHaveLength(0) // B is behind the second write, which is still out
     answers[1]()
     await vi.advanceTimersByTimeAsync(100)
     expect(posted).toHaveLength(1)
     expect(posted[0].ops.map((o) => o.body.title)).toEqual(['B'])
     expect(done).toBe(2)
     await Promise.all([first, second])
+  })
+
+  // A is queued last and so is shown in the copy last, but B was made after it: the copy has to
+  // end on B, as the server will, or the task reopens offline on the older title.
+  test('the stored copy ends on the later edit when the earlier one is queued after it', async () => {
+    const client = createApiClient('http://x', 'tok')
+    await seed(client)
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(START))
+    let patches = 0
+    global.fetch = vi.fn((url, init) => {
+      if (init?.method === 'PATCH') {
+        patches += 1
+        if (patches > 1) return Promise.reject(new TypeError('Failed to fetch'))
+        return new Promise((resolve, reject) => {
+          init.signal.addEventListener('abort', () => reject(new DOMException('The operation was aborted.', 'AbortError')), { once: true })
+        })
+      }
+      // Every read fails, so each one is answered from the copy.
+      return Promise.reject(new TypeError('Failed to fetch'))
+    })
+    const titles = async () => [
+      (await client.getTask(TASK.id)).task.title,
+      (await client.listTasks(MY_TASKS_QUERY)).tasks.find((t) => t.id === TASK.id).title,
+    ]
+
+    const first = client.updateTask(TASK.id, { title: 'A', notes: 'from A' })
+    await vi.advanceTimersByTimeAsync(5000)
+    await client.updateTask(TASK.id, { title: 'B' })
+    expect(await titles()).toEqual(['B', 'B'])
+    await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS)
+    await first
+    expect(await titles()).toEqual(['B', 'B'])
+    // What only the earlier edit touched is kept.
+    expect((await client.getTask(TASK.id)).task.notes).toBe('from A')
   })
 })

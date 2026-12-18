@@ -16,6 +16,7 @@ beforeEach(() => {
   for (const fn of Object.values(api)) fn.mockReset()
   resetDefaultAgentNameCache()
   connection.connected = true
+  connection.api = api
 })
 
 afterEach(() => {
@@ -185,6 +186,41 @@ describe('AgentSettings after a refresh', () => {
     await act(async () => { await reconnectNow(probe) })
     expect(api.getAgentSettings).toHaveBeenCalledTimes(2)
     expect(screen.getByLabelText('Default agent name').value).toBe('mine')
+  })
+
+  test('a refresh held from the last server does not replace the new server\'s name after a switch', async () => {
+    api.getAgentSettings.mockResolvedValue({ defaultAgentName: 'claude-code' })
+    const { rerender } = render(<AgentSettings />)
+    await waitFor(() => expect(screen.getByLabelText('Default agent name').value).toBe('claude-code'))
+
+    let release
+    api.getAgentSettings.mockReturnValueOnce(new Promise((resolve) => { release = resolve }))
+    await act(async () => { await reconnectNow(probe) })
+    expect(api.getAgentSettings).toHaveBeenCalledTimes(2)
+
+    connection.api = { ...api, getAgentSettings: vi.fn().mockResolvedValue({ defaultAgentName: 'codex' }) }
+    rerender(<AgentSettings />)
+    await waitFor(() => expect(screen.getByLabelText('Default agent name').value).toBe('codex'))
+
+    await act(async () => { release({ defaultAgentName: 'claude-code' }) })
+    expect(screen.getByLabelText('Default agent name').value).toBe('codex')
+  })
+
+  test('a refresh held from the last server that fails shows no error after a switch', async () => {
+    api.getAgentSettings.mockResolvedValue({ defaultAgentName: 'claude-code' })
+    const { rerender } = render(<AgentSettings />)
+    await waitFor(() => expect(screen.getByLabelText('Default agent name').value).toBe('claude-code'))
+
+    let fail
+    api.getAgentSettings.mockReturnValueOnce(new Promise((resolve, reject) => { fail = reject }))
+    await act(async () => { await reconnectNow(probe) })
+
+    connection.api = { ...api, getAgentSettings: vi.fn().mockResolvedValue({ defaultAgentName: 'codex' }) }
+    rerender(<AgentSettings />)
+    await waitFor(() => expect(screen.getByLabelText('Default agent name').value).toBe('codex'))
+
+    await act(async () => { fail(new Error('old server is down')) })
+    expect(screen.queryByRole('alert')).toBeNull()
   })
 
   test('a refresh does not read while a save is out', async () => {

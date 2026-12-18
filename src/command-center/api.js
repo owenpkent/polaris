@@ -456,7 +456,8 @@ export function createApiClient(baseUrl, token, { local = false } = {}) {
     // derivation is slow on purpose, so these answer late.
     setBackupEncryption: (passphrase, replace = false) => call('/api/backup/encryption', { method: 'POST', body: replace ? { passphrase, replace: true } : { passphrase }, timeoutMs: LONG_REQUEST_TIMEOUT_MS }),
     disableBackupEncryption: () => call('/api/backup/encryption', { method: 'DELETE', timeoutMs: LONG_REQUEST_TIMEOUT_MS }),
-    checkBackup: () => call('/api/backup/check', { method: 'POST', timeoutMs: LONG_REQUEST_TIMEOUT_MS }),
+    // A POST that only inspects the newest copy and writes nothing, so a lost answer is safe to ask again.
+    checkBackup: () => call('/api/backup/check', { method: 'POST', timeoutMs: LONG_REQUEST_TIMEOUT_MS, readOnly: true }),
 
     // The update icon (docs/update-proposal.md, section 4B). A request names the release version
     // the server reported and nothing else. None of these has an `offline` kind: a request is a

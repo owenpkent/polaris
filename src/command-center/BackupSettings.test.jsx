@@ -24,6 +24,7 @@ const ON = { ...OFF, encryption: true, plainCopies: 0, newest: { ...OFF.newest, 
 beforeEach(() => {
   for (const fn of Object.values(api)) fn.mockReset()
   connection.connected = true
+  connection.api = api
 })
 
 afterEach(() => {
@@ -356,6 +357,46 @@ describe('BackupSettings after a refresh', () => {
     await act(async () => { release(ON) })
     expect(card.textContent).toContain('backups are readable files')
     expect(screen.queryByRole('button', { name: 'Turn off encryption' })).toBeNull()
+  })
+
+  test('a refresh held from the last server does not replace the new server\'s state after a switch', async () => {
+    api.getBackup.mockResolvedValue(ON)
+    const { rerender } = render(<BackupSettings />)
+    const card = await screen.findByRole('region', { name: 'Backups' })
+    await screen.findByRole('button', { name: 'Turn off encryption' })
+
+    let release
+    api.getBackup.mockReturnValueOnce(new Promise((resolve) => { release = resolve }))
+    await act(async () => { await reconnectNow(probe) })
+    expect(api.getBackup).toHaveBeenCalledTimes(2)
+
+    // The owner connects to another server, which has encryption off.
+    const second = { ...api, getBackup: vi.fn().mockResolvedValue(OFF) }
+    connection.api = second
+    rerender(<BackupSettings />)
+    await waitFor(() => expect(card.textContent).toContain('backups are readable files'))
+
+    // The first server's answer lands late, with its own state.
+    await act(async () => { release(ON) })
+    expect(card.textContent).toContain('backups are readable files')
+    expect(screen.queryByRole('button', { name: 'Turn off encryption' })).toBeNull()
+  })
+
+  test('a refresh held from the last server that fails shows no error after a switch', async () => {
+    api.getBackup.mockResolvedValue(ON)
+    const { rerender } = render(<BackupSettings />)
+    await screen.findByRole('button', { name: 'Turn off encryption' })
+
+    let fail
+    api.getBackup.mockReturnValueOnce(new Promise((resolve, reject) => { fail = reject }))
+    await act(async () => { await reconnectNow(probe) })
+
+    connection.api = { ...api, getBackup: vi.fn().mockResolvedValue(OFF) }
+    rerender(<BackupSettings />)
+    await waitFor(() => expect(screen.getByRole('region', { name: 'Backups' }).textContent).toContain('backups are readable files'))
+
+    await act(async () => { fail(new Error('old server is down')) })
+    expect(screen.queryByRole('alert')).toBeNull()
   })
 
   test('a refresh does not read while something is being sent', async () => {

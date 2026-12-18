@@ -25,11 +25,16 @@ export default function AgentSettings() {
   // Bumped when a save starts and when it succeeds, so a read that started before it cannot then undo it.
   const savesRef = useRef(0)
 
+  // The client now in use: a load answers only to the client it started with, so one from a
+  // server the owner has since left cannot replace the new server's name.
+  const apiRef = useRef(api)
+  apiRef.current = api
+
   const load = useCallback(async () => {
     const saves = savesRef.current
     try {
       const res = await api.getAgentSettings()
-      if (savesRef.current !== saves) return
+      if (savesRef.current !== saves || apiRef.current !== api) return
       const before = savedRef.current ?? ''
       savedRef.current = res.defaultAgentName
       setSaved(res.defaultAgentName)
@@ -37,7 +42,7 @@ export default function AgentSettings() {
       setError(null)
     } catch (err) {
       // A read from before a save has nothing to say about the state after it.
-      if (savesRef.current === saves) setError(err.message)
+      if (savesRef.current === saves && apiRef.current === api) setError(err.message)
     }
   }, [api])
 

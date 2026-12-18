@@ -163,9 +163,14 @@ export default function BackupSettings() {
     return () => { mounted.current = false }
   }, [])
 
+  // The client now in use. A load answers only to the client it started with: one from a server
+  // the owner has since left must not replace the new server's state.
+  const apiRef = useRef(api)
+  apiRef.current = api
+
   const load = useCallback(async () => {
     const started = generation.current
-    const current = () => mounted.current && generation.current === started
+    const current = () => mounted.current && generation.current === started && apiRef.current === api
     try {
       const next = await api.getBackup()
       if (!current()) return

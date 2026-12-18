@@ -126,15 +126,14 @@ async function nextQueueKey() {
 // is still out (hanging until its deadline) and a later one fails at once and is queued, the later
 // one reserves the earlier one's place first, so the earlier one is sent first and the newer edit
 // wins on the server. Places are only reserved when something is being queued behind a write that
-// is still out, so an ordinary online save touches no storage here.
+// is still out, so an ordinary online save touches no storage here. A flush never sends past a
+// reserved place whose write is still out (doFlush): what is queued behind it waits for it, however
+// long it takes, and nothing waits on a timer that could run out first.
 let sendCounter = 0
 const sendsOut = new Set()
 // Keys are issued one after the other in call order, so a place reserved first sorts first. The
 // chain survives a rejection, so one failed storage write does not block the ones after it.
 let keyChain = Promise.resolve()
-// The longest a flush waits for a write that is still out with others queued behind it. The
-// request deadline is 15 s (api.js REQUEST_TIMEOUT_MS), so this lets it end on its own.
-export const SENDS_OUT_WAIT_MS = 20000
 
 function issueKey() {
   const next = keyChain.then(nextQueueKey)
@@ -144,38 +143,45 @@ function issueKey() {
 
 /** Marks the start of a write's request. Returns the ticket to give queueOfflineWrite and endSend. */
 export function beginSend() {
-  let done
-  const settled = new Promise((resolve) => { done = resolve })
-  const ticket = { n: ++sendCounter, key: null, arrived: false, settled, done }
+  // `key` is the promise of a reserved place and `place` the key itself once it is known.
+  // `overtaken` says a later write was queued first, so the copy already shows that later edit.
+  const ticket = { n: ++sendCounter, key: null, place: null, arrived: false, overtaken: false }
   sendsOut.add(ticket)
   return ticket
 }
 
 /** The send is over: the write was answered, refused, or its queueing has finished. */
 export function endSend(ticket) {
-  if (!ticket) return
-  sendsOut.delete(ticket)
-  ticket.done()
+  if (ticket) sendsOut.delete(ticket)
 }
 
 /**
- * The server answered this write, and anything it had to queue is queued (api.js send). A flush
- * must not wait for it any longer, and one that is waiting is let go here: the send that owns this
- * ticket may itself be waiting for that flush, and neither would move until the backstop ran out.
- * endSend still follows once the send is over.
+ * The server answered this write, and anything it had to queue is queued (api.js send). Its place
+ * no longer holds back what is queued behind it: the send that owns this ticket is about to flush,
+ * and would otherwise be holding its own flush back. endSend still follows once the send is over.
  */
 export function markArrived(ticket) {
-  if (!ticket) return
-  ticket.arrived = true
-  ticket.done()
+  if (ticket) ticket.arrived = true
 }
 
 function reserveKey(ticket) {
   if (ticket.key === null) {
     ticket.key = issueKey()
-    ticket.key.catch(() => {})
+    // Noted as soon as it is known, which is before any write queued behind it is stored: the
+    // keys come off one chain in order, and this was asked for first.
+    ticket.key.then((key) => { ticket.place = key }, () => {})
   }
   return ticket.key
+}
+
+// The earliest place kept for a write that is still out, or null. Entries from there on are not
+// sent yet: they were made after that write, and sending them first would let it land on top.
+function heldFrom() {
+  let first = null
+  for (const t of sendsOut) {
+    if (t.place !== null && !t.arrived && (first === null || t.place < first)) first = t.place
+  }
+  return first
 }
 
 // The key for a write being queued. Every write still out that started before it (all of them when
@@ -183,7 +189,10 @@ function reserveKey(ticket) {
 // All of that happens before the first await, so two writes queued together keep this order.
 async function placeFor(ticket) {
   const earlier = [...sendsOut].filter((t) => !ticket || t.n < ticket.n).sort((a, b) => a.n - b.n)
-  for (const t of earlier) reserveKey(t)
+  for (const t of earlier) {
+    reserveKey(t)
+    t.overtaken = true
+  }
   if (!ticket) return issueKey()
   const reserved = reserveKey(ticket)
   try {
@@ -356,9 +365,28 @@ async function queueWrite({ baseUrl, origin = connectionOrigin(baseUrl), myTasks
   // completed in local mode came back open (the weekly UI run of 2026-11-23). It is published
   // even when the copy cannot be written, since the edit is queued all the same.
   try {
-    return await showInCopy({ baseUrl, myTasksUrl, kind, taskId, body, opBody, existing, at })
+    const shown = await showInCopy({ baseUrl, myTasksUrl, kind, taskId, body, opBody, existing, at })
+    if (ticket?.overtaken && kind !== 'add_comment') await showLaterEdits({ baseUrl, myTasksUrl, origin, key, taskId })
+    return shown
   } finally {
     await refreshPendingCount(origin)
+  }
+}
+
+// A write queued into a place kept for it comes after edits the copy already shows: later ones,
+// made while it was out. Showing it last would leave the copy on the older value (title A over the
+// newer B) until the next reload from the server, and give the next edit a stale start. So the
+// later edits to the same task are shown again over it, in queue order, which is the order the
+// server will apply them in. A failure here leaves the copy as it was; the queue is right all the same.
+const SHOWN_AGAIN = new Set(['update_task', 'complete_task', 'reopen_task', 'move_task'])
+async function showLaterEdits({ baseUrl, myTasksUrl, origin, key, taskId }) {
+  try {
+    for (const [laterKey, op] of await listOps(origin)) {
+      if (laterKey <= key || op.taskId !== taskId || !SHOWN_AGAIN.has(op.kind)) continue
+      await showInCopy({ baseUrl, myTasksUrl, kind: op.kind, taskId, body: op.body ?? {}, opBody: op.body ?? {}, existing: null, at: op.at })
+    }
+  } catch {
+    // The copy keeps what it has.
   }
 }
 
@@ -488,19 +516,6 @@ async function doFlush(origin, token) {
     await Promise.race([Promise.all([...queuing]), new Promise((resolve) => { timer = setTimeout(resolve, QUEUING_WAIT_MS) })])
     clearTimeout(timer)
   }
-  // A write still out with others queued behind it (they hold its place) goes first: sending
-  // the ones behind it now would put it after them. It settles when its answer comes or it is
-  // queued, so the wait is capped by the request deadline, with SENDS_OUT_WAIT_MS as a backstop.
-  // One that already has its answer is not waited for: the send that is flushing may be it.
-  const waitUntil = Date.now() + SENDS_OUT_WAIT_MS
-  for (;;) {
-    const out = [...sendsOut].filter((t) => t.key !== null && !t.arrived)
-    const left = waitUntil - Date.now()
-    if (!out.length || left <= 0) break
-    let timer
-    await Promise.race([Promise.all(out.map((t) => t.settled)), new Promise((resolve) => { timer = setTimeout(resolve, left) })])
-    clearTimeout(timer)
-  }
 
   let entries
   try {
@@ -508,6 +523,14 @@ async function doFlush(origin, token) {
   } catch {
     return true
   }
+  // A write still out with others queued behind it goes first, so what is behind its place stays
+  // queued until it has been answered or queued itself, and is sent by a later flush (the next
+  // request starts one). Nothing waits for it here: a request that hangs must not hold the ones
+  // that work, and a wait that ran out would send the later edits ahead of it after all. Read
+  // right after the list, with nothing awaited between: every entry in the list was stored after
+  // the places before it were known.
+  const held = heldFrom()
+  if (held !== null) entries = entries.filter(([key]) => key < held)
   if (!entries.length) return true
 
   // Learn the server's time now, so the times sent are in it. A measurement that fails or times
