@@ -357,6 +357,35 @@ describe('the order writes are queued in', () => {
     expect(getOfflineState().pending).toBe(2)
   })
 
+  // The copy answers only for tasks. With a title edit that cannot be sent yet (the server is
+  // answering 503 to writes), a read of something the queue never touches is the server's fresh
+  // answer, used and stored: the backup status must not stay on what it was before.
+  test('with an edit still unsent, a read of something that is not a task is the fresh answer', async () => {
+    const client = createApiClient('http://x', 'tok')
+    await seed(client)
+    global.fetch.mockResolvedValueOnce(jsonResponse(200, { encryption: true }))
+    expect((await client.getBackup()).encryption).toBe(true)
+    const backupUrl = global.fetch.mock.calls.at(-1)[0]
+    await vi.waitFor(async () => expect(await cacheGet(backupUrl)).not.toBeNull())
+
+    global.fetch = vi.fn(() => Promise.reject(new TypeError('Failed to fetch')))
+    await client.updateTask(TASK.id, { title: 'B' })
+    const listUrl = 'http://x/api/tasks'
+    global.fetch = vi.fn((url, init) => {
+      if (url === 'http://x/api/outbox') return Promise.resolve(jsonResponse(503, { error: { code: 'Updating', message: 'Polaris is being updated.' } }))
+      if (init?.method && init.method !== 'GET') return Promise.reject(new TypeError('Failed to fetch'))
+      if (url === backupUrl) return Promise.resolve(jsonResponse(200, { encryption: false }))
+      if (String(url).startsWith(listUrl)) return Promise.resolve(jsonResponse(200, { tasks: [TASK], total: 1 }))
+      return Promise.resolve(jsonResponse(200, { events: [], headId: 1, now: new Date().toISOString() }))
+    })
+
+    expect((await client.getBackup()).encryption).toBe(false)
+    await vi.waitFor(async () => expect((await cacheGet(backupUrl)).data.encryption).toBe(false))
+    // The task list still comes from the copy, with the unsent title.
+    expect((await client.listTasks(MY_TASKS_QUERY)).tasks.map((t) => t.title)).toEqual(['B'])
+    expect(getOfflineState().pending).toBe(1)
+  })
+
   // One edit too big to send, a write that is answered late, and a small edit queued behind that
   // write. The refusal of the big one is reported only once the small one has been sent, so
   // Discard, which drops what is left, cannot take an edit that was never tried.

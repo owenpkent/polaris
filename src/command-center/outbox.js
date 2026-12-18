@@ -260,6 +260,17 @@ async function findCachedTask(baseUrl, id) {
   return found
 }
 
+/**
+ * Whether a stored answer is one a queued write can have changed: a task, or a list of tasks or
+ * subtasks. These are the shapes patchTaskEverywhere and addCreatedTask write to, and nothing else
+ * in the copy is touched by the queue (api.js uses this to tell which reads the copy must answer
+ * while edits are still unsent).
+ */
+export function holdsTaskData(data) {
+  if (!data || typeof data !== 'object') return false
+  return Boolean(data.task) || Array.isArray(data.tasks) || Array.isArray(data.subtasks)
+}
+
 function patchTaskEverywhere(id, fields) {
   return cachePatchAll((data) => {
     if (!data || typeof data !== 'object') return undefined

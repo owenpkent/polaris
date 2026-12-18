@@ -4,7 +4,7 @@
 
 import { cacheGet, cachePut } from './offlineCache'
 import { getOfflineState, markOffline, markOnline } from './offlineStatus'
-import { LOCAL_ORIGIN, beginSend, captureBase, connectionOrigin, deviceId, endSend, flushOutbox, markArrived, newOpId, newTaskId, nextCachedPosition, queueOfflineWrite } from './outbox'
+import { LOCAL_ORIGIN, beginSend, captureBase, connectionOrigin, deviceId, endSend, flushOutbox, holdsTaskData, markArrived, newOpId, newTaskId, nextCachedPosition, queueOfflineWrite } from './outbox'
 import { noteServerTime } from './serverClock'
 import { isNativeApp } from './nativeApp'
 import { notifyTaskChanges } from './taskChanges'
@@ -253,9 +253,11 @@ async function sendOnce(ticket, baseUrl, token, path, { method = 'GET', body, qu
   // This answer was read before the flush, so it is the server's state without those edits, and
   // the copy is what shows them (a task made offline, a new title). Storing the answer would wipe
   // them from every view until they are sent, so the copy answers instead, as it does offline.
+  // Only for what the queue can have changed, which is tasks: anything else (the backup status,
+  // the projects) is the server's to say, and its fresh answer is used and stored as always.
   if (unsent && cacheable && response.ok && !bodyLost) {
     const cached = await cacheGet(url)
-    if (cached) return fromCopy(path, query, cached.data)
+    if (cached && holdsTaskData(cached.data)) return fromCopy(path, query, cached.data)
   }
 
   if (bodyLost) {
