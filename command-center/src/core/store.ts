@@ -459,6 +459,11 @@ export class Store {
 
   // -------------------------------------------------------------- sections
 
+  /** Whether `id` is the id of a section, in any project. */
+  hasSection(id: string): boolean {
+    return this.db.get('SELECT 1 FROM sections WHERE id = ?', [id]) !== undefined;
+  }
+
   listSections(projectId: string): Section[] {
     return this.db.all<Row>('SELECT * FROM sections WHERE project_id = ? ORDER BY position', [projectId]).map((r) => ({
       id: r.id as string, projectId: r.project_id as string, name: r.name as string, position: r.position as number,
@@ -639,6 +644,11 @@ export class Store {
         if (kids > 0 || talk > 0) throw new ConflictError('The task has changed since it was read.');
       }
       if (patch.parentId && this.isAncestor(id, patch.parentId)) throw new ValidationError('a task cannot be nested under its own subtask');
+      // A section belongs to a project, so a task given another project leaves its section, as in moveTask.
+      if (patch.projectId !== undefined && patch.projectId !== before.projectId && patch.sectionId === undefined && before.sectionId) {
+        const of = this.db.get<{ project_id: string }>('SELECT project_id FROM sections WHERE id = ?', [before.sectionId]);
+        if (of?.project_id !== patch.projectId) patch = { ...patch, sectionId: null };
+      }
 
       // Finishing a task is not a field write. It stamps completed_at, emits task.completed (which
       // is what rules trigger on and what the history shows) and spawns the next occurrence of a

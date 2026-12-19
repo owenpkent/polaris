@@ -227,7 +227,8 @@ function timeAfterOwnSaves(op) {
 
 // Moves entries that are already timed to after the saves they follow. Only an edit that follows one
 // moves, and the later edits to the same task with it: another task's edit keeps the time it was
-// made, or it would win over a change made since that it never came after.
+// made, or it would win over a change made since that it never came after. The time before the move
+// stays beside it, for what is shared by every task (doFlush, noteSent).
 function afterOwnSaves(entries, offsetMs) {
   const lastOf = new Map()
   return entries.map(([key, op, at]) => {
@@ -235,11 +236,21 @@ function afterOwnSaves(entries, offsetMs) {
     if (Number.isNaN(own)) return [key, op, at]
     const t = Math.min(Math.max(own, timeAfterOwnSaves(op) + (Number.isFinite(offsetMs) ? offsetMs : 0), (lastOf.get(op.taskId) ?? -Infinity) + 1), MAX_DATE_MS)
     lastOf.set(op.taskId, t)
-    return [key, op, new Date(t).toISOString()]
+    return [key, op, new Date(t).toISOString(), at]
   })
 }
 
-const fieldsSet = (kind, body) => (kind === 'complete_task' || kind === 'reopen_task' ? ['status'] : Object.keys(body ?? {}))
+// A move names the project and the section by ref; the task has their ids.
+const fieldOf = (key) => (key === 'project' || key === 'section' ? `${key}Id` : key)
+// The fields an edit is about. The project and the section are one place, as in core/outbox.ts
+// editedFields: a project takes the section with it, and so does picking a section the project.
+function fieldsSet(kind, body) {
+  if (kind === 'complete_task' || kind === 'reopen_task') return ['status']
+  const fields = new Set(Object.keys(body ?? {}).map(fieldOf))
+  if (fields.has('projectId')) fields.add('sectionId')
+  if (body?.section || body?.sectionId) fields.add('projectId')
+  return [...fields]
+}
 
 // Times cannot help with a later save that changed nothing: such a server keeps no trace of it, so
 // an earlier edit replayed after it (None, then Low that never arrived, then None again) would
@@ -249,8 +260,8 @@ function withoutReplaced(op) {
   const own = sentEdits.find((s) => s.opId === op.opId)
   if (!own) return op
   const replaced = new Set(sentEdits.filter((s) => s.landed && s.n > own.n && s.origin === own.origin && s.taskId === own.taskId).flatMap((s) => s.fields))
-  const left = own.fields.filter((f) => !replaced.has(f))
-  if (left.length === own.fields.length) return op
+  if (!own.fields.some((f) => replaced.has(f))) return op
+  const left = Object.keys(op.body ?? {}).filter((k) => !replaced.has(fieldOf(k)))
   if (!left.length) return null
   // A move is one thing: its place means nothing without its project.
   return op.kind === 'update_task' ? { ...op, body: Object.fromEntries(left.map((f) => [f, op.body[f]])) } : op
@@ -818,17 +829,19 @@ async function doFlush(origin, token) {
     const acknowledged = new Set(answered.map((r) => r.opId))
     results.push(...answered)
     let latest = -Infinity
-    for (const [key, op, at] of batch) {
+    for (const [key, op, at, unmoved = at] of batch) {
       if (!acknowledged.has(op.opId)) continue
       await getQueue().delete(key)
       const sent = sentEdits.find((s) => s.opId === op.opId)
       if (sent) sent.mayReplay = false
-      const ms = Date.parse(at)
+      const ms = Date.parse(unmoved)
       if (ms > latest) latest = ms
     }
     // The next flush starts above what this one sent, but never above what the server could have
     // applied: it clamps a time to its own clock, so a later time was applied as the server's now
-    // at that moment, and keeping the wire time would push later edits above their true place.
+    // at that moment, and keeping the wire time would push later edits above their true place. Nor
+    // does it start above a time one task's edit was moved to (afterOwnSaves): the next flush may
+    // carry another task's.
     if (Number.isFinite(latest)) noteSent(origin, Math.min(latest, sentAtMs + (Number.isFinite(offsetMs) ? offsetMs : 0)))
     if (batch.some(([, op]) => !acknowledged.has(op.opId))) {
       return stop({ failed: true, status: response.status, count: (await listOps(origin)).length })

@@ -5,7 +5,7 @@
 import { describe, test, expect, vi, beforeEach, afterEach } from 'vitest'
 import { MY_TASKS_QUERY, REQUEST_TIMEOUT_MS, abortReads, createApiClient } from './api'
 import { cacheGet, memoryBackend, setCacheBackend } from './offlineCache'
-import { resetOfflineStatus } from './offlineStatus'
+import { getOfflineState, resetOfflineStatus } from './offlineStatus'
 import { flushOutbox, setOutboxBackend } from './outbox'
 import { resetServerClock } from './serverClock'
 import { applyOnlineOnce, applyOutbox, openStore } from '../../command-center/src/core/index.ts'
@@ -392,6 +392,55 @@ describe('a live save and a queued one to the same field', () => {
     // Only an edit made while another save of the same task was still out is timed later.
     expect(Date.parse(of(a.id)[0].at) - START).toBe(hung ? 16100 : 0)
     expect(sent.some((o) => 'overAt' in o)).toBe(false)
+  })
+
+  // Two Notes edits too big for one request. A's follows a title save that hung, so it is timed
+  // after that save. The batch with B's fails once, and B's is sent again with its own time.
+  test('with an older server, sending a second batch again does not move its edit', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(START - 60000)
+    const store = openStore(':memory:', { now: () => new Date().toISOString() })
+    const [a, b] = ['A', 'B'].map((title) => store.createTask({ title }))
+    const client = createApiClient('http://x', 'tok')
+    const big = (c) => c.repeat(470 * 1024)
+    const sent = []
+    let refuseB = true
+    let away = false
+    global.fetch = vi.fn((url, init) => {
+      if (url === 'http://x/api/outbox') {
+        const { ops } = JSON.parse(init.body)
+        if (ops.some((o) => 'after' in o)) return Promise.resolve(jsonResponse(400, { error: { message: 'ops.0: Unrecognized key: "after"' } }))
+        sent.push(...ops)
+        if (ops.some((o) => o.taskId === b.id) && refuseB) { refuseB = false; return Promise.resolve(jsonResponse(503, {})) }
+        return replay(store, init, [])
+      }
+      if (away && init?.body?.includes('A again')) return new Promise((_resolve, reject) => { setTimeout(() => reject(new TypeError('Failed to fetch')), 14000) })
+      if (away) return Promise.reject(new TypeError('Failed to fetch'))
+      const id = new URL(url).pathname.split('/')[3]
+      if (id) return Promise.resolve(jsonResponse(200, { task: store.requireTask(id), subtasks: [], comments: [] }))
+      return Promise.resolve(jsonResponse(200, { events: [], headId: 1, now: new Date().toISOString() }))
+    })
+    const at = (ms) => vi.advanceTimersByTimeAsync(START + ms - Date.now())
+    for (const t of [a, b]) await client.getTask(t.id)
+    await at(0)
+    away = true
+    const title = client.updateTask(a.id, { title: 'A again' })
+    await at(100)
+    await client.updateTask(a.id, { notes: big('a') })
+    await at(1000)
+    await client.updateTask(b.id, { notes: big('b') })
+    await at(10000)
+    store.updateTask(b.id, { notes: 'PC' }, 'human')
+    await at(60000)
+    await title
+    away = false
+    await flushOutbox('http://x', 'tok')
+    await flushOutbox('http://x', 'tok')
+    const timesOf = (id) => sent.filter((o) => o.taskId === id && o.body.notes).map((o) => Date.parse(o.at) - START)
+    expect(timesOf(a.id)).toEqual([15000])
+    expect(timesOf(b.id)).toEqual([1000, 1000])
+    expect(store.requireTask(b.id).notes).toBe('PC')
+    expect(getOfflineState().pending).toBe(0)
   })
 
   // None, Low, and back to None. Low never reaches the server. None does, finds None there, and

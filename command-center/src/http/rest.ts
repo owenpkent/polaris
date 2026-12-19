@@ -4,7 +4,7 @@
 import { jobWarnings } from './warnings.ts';
 import type { App } from '../app.ts';
 import {
-  NotFoundError, POST_STATUSES, POST_TYPES, TASK_STATUSES, ValidationError, applyOnlineOnce, applyOutbox, commentIdForOp, DEFAULT_AGENT_NAME_KEY, defaultAgentName, normalizeAgentName, restoreFromHistory, restorePatch,
+  NotFoundError, POST_STATUSES, POST_TYPES, TASK_STATUSES, ValidationError, applyOnlineOnce, applyOutbox, commentIdForOp, editedFields, DEFAULT_AGENT_NAME_KEY, defaultAgentName, normalizeAgentName, restoreFromHistory, restorePatch,
   type Json, type MoveTarget, type OnlineOpIdentity, type OutboxOp, type PostStatus, type PostType, type Priority, type SourceType, type Store, type Task, type TaskFilter, type TaskPatch, type TaskStatus,
 } from '../core/index.ts';
 import { buildDigest, builtinViews, previewOccurrences, runRules, runView, validateRuleDefinition } from '../automation/index.ts';
@@ -144,7 +144,8 @@ function editIdentity(url: URL): OnlineOpIdentity {
 }
 
 // Custom fields are merged key by key, so one edit of them does not replace another.
-const fieldsIn = (patch: object): string[] => Object.entries(patch).filter(([k, v]) => v !== undefined && k !== 'customFields').map(([k]) => k);
+const fieldsIn = (patch: object, fieldOf = (key: string) => key): string[] =>
+  editedFields(Object.fromEntries(Object.entries(patch).map(([k, v]) => [fieldOf(k), v]))).filter((f) => f !== 'customFields');
 
 /** What is left of an edit once the fields a later one has already set are taken out (core/outbox.ts). */
 const without = <T extends object>(patch: T, replaced: ReadonlySet<string>, fieldOf = (key: string) => key): T =>
@@ -164,6 +165,10 @@ function resolveMoveBody(store: Store, existing: Task, body: { project?: string 
   if (body.section !== undefined) {
     if (body.section === null) {
       to.sectionId = null;
+    } else if (body.project === undefined && store.hasSection(body.section)) {
+      // The Board names a section by its id. That one is meant, with its project, even when the task
+      // has been given another project since: it is not the name of a section to make there.
+      to.sectionId = body.section;
     } else {
       if (!targetProjectId) throw new ValidationError('cannot move into a section without a project');
       to.sectionId = resolveSectionWrite(store, targetProjectId, body.section).id;
@@ -331,8 +336,9 @@ export function registerRestRoutes(router: Router, app: App, opts: HttpServerOpt
   router.add('PATCH', '/api/tasks/:id', (ctx) => {
     const { ifUpdatedAt, ...patch } = parseBody(taskPatchBodySchema, ctx.body);
     const task = applyOnlineOnce(store, editIdentity(ctx.url), (replaced) => {
-      const value = store.updateTask(ctx.params.id, without(patch, replaced), 'human', { ifUpdatedAt });
-      return { task: value, value, set: fieldsIn(patch) };
+      const left = without(patch, replaced);
+      const value = store.updateTask(ctx.params.id, left, 'human', { ifUpdatedAt });
+      return { task: value, value, set: fieldsIn(left) };
     }, () => store.requireTask(ctx.params.id), ctx.params.id);
     sendJson(ctx.res, 200, { task });
   });
@@ -390,9 +396,10 @@ export function registerRestRoutes(router: Router, app: App, opts: HttpServerOpt
   router.add('POST', '/api/tasks/:id/move', (ctx) => {
     const body = parseBody(moveTaskBodySchema, ctx.body);
     const task = applyOnlineOnce(store, editIdentity(ctx.url), (replaced) => {
-      const to = resolveMoveBody(store, store.requireTask(ctx.params.id), without(body, replaced, movedField));
+      const left = without(body, replaced, movedField);
+      const to = resolveMoveBody(store, store.requireTask(ctx.params.id), left);
       const value = store.moveTask(ctx.params.id, to, 'human');
-      return { task: value, value, set: fieldsIn(body).map(movedField) };
+      return { task: value, value, set: fieldsIn(left, movedField) };
     }, () => store.requireTask(ctx.params.id), ctx.params.id);
     sendJson(ctx.res, 200, { task });
   });

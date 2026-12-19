@@ -84,6 +84,25 @@ function isNewer(a: EditStamp, b: EditStamp): boolean {
   return a.at > b.at || (a.at === b.at && a.key > b.key);
 }
 
+/**
+ * A task's project and section are one place: a section belongs to a project. So a choice of project
+ * is also one about the section, and picking a section is also one about the project. Taking a task
+ * out of its section says nothing about the project. Returns the fields an edit is about, given the
+ * values it asks for.
+ */
+export function editedFields(values: Record<string, unknown>): string[] {
+  const out = new Set(Object.keys(values).filter((f) => values[f] !== undefined));
+  if (out.has('projectId')) out.add('sectionId');
+  if (values.sectionId) out.add('projectId');
+  return [...out];
+}
+
+/** The fields an event's change is about: those it changed, and the other half of a place. */
+function fieldsOfChange(event: CcEvent): string[] {
+  const { changes, to } = event.payload as { changes?: Record<string, Json[]>; to?: Record<string, Json> };
+  return editedFields(Object.fromEntries(changedFields(event).map((f) => [f, changes?.[f]?.[1] ?? to?.[f] ?? null])));
+}
+
 /** The task fields an event changed, by the names the task has them under. */
 function changedFields(event: CcEvent): string[] {
   if (event.kind === 'task.updated') return Object.keys((event.payload.changes ?? {}) as Record<string, Json>);
@@ -105,9 +124,11 @@ function changedFields(event: CcEvent): string[] {
  * names the op in its own: the op hung, the owner saved again, and that save got through. The times
  * cannot settle that, since a device knows the server's clock only to within the time a request
  * takes. When neither names the other (another tab, or the page was reloaded) time decides.
+ * `changed` are the fields somebody did change or hold, without those that only go with one (editedFields).
  */
-function competingChanges(store: Store, taskId: string, { opId, base, deviceId, after = [] }: OutboxOp): Map<string, EditStamp> {
+function competingChanges(store: Store, taskId: string, { opId, base, deviceId, after = [] }: OutboxOp): { stamps: Map<string, EditStamp>; changed: Set<string> } {
   const out = new Map<string, EditStamp>();
+  const changed = new Set<string>();
   const ops = store.appliedOpsForTask(taskId);
   const history = store.taskHistory(taskId);
   const madeAfterThis = (o: AppliedOp) => o.deviceId === deviceId && Array.isArray(o.result.after) && (o.result.after as string[]).includes(opId);
@@ -116,7 +137,7 @@ function competingChanges(store: Store, taskId: string, { opId, base, deviceId, 
   // after its own create competes. If it did not make the task, nothing says what it had seen.
   const created = history.find((e) => e.kind === 'task.created');
   const made = base === null && created ? opOf(created.id) : undefined;
-  if (base === null && made?.deviceId !== deviceId) return out;
+  if (base === null && made?.deviceId !== deviceId) return { stamps: out, changed };
   for (const event of history) {
     const op = opOf(event.id);
     const live = op?.result.live === true;
@@ -125,7 +146,8 @@ function competingChanges(store: Store, taskId: string, { opId, base, deviceId, 
     // when it was made, which for another device's offline edit is earlier than when it arrived.
     if (base === null ? event.id <= made!.lastEventId : event.at <= base) continue;
     const stamp: EditStamp = op && !live ? { at: op.editedAt, key: op.opId } : { at: op && madeAfterThis(op) ? CERTAINLY_LATER : event.at, key: LIVE_KEY };
-    for (const f of changedFields(event)) hold(out, f, stamp);
+    for (const f of fieldsOfChange(event)) hold(out, f, stamp);
+    for (const f of changedFields(event)) changed.add(f);
   }
   // An op that asked for the value a field already had changed nothing, so it left no event, but
   // it still holds the field from then on: a later edit has to be newer than it, not only newer
@@ -138,9 +160,12 @@ function competingChanges(store: Store, taskId: string, { opId, base, deviceId, 
     if (op.appliedAt <= (base ?? made!.appliedAt)) continue;
     // One made after this op by the device's own account stands for every field it set.
     if (madeAfterThis(op)) for (const f of listed(op, 'set')) hold(out, f, { at: CERTAINLY_LATER, key: LIVE_KEY });
-    for (const f of listed(op, 'held')) hold(out, f, { at: op.editedAt, key: live ? LIVE_KEY : op.opId });
+    for (const f of listed(op, 'held')) {
+      hold(out, f, { at: op.editedAt, key: live ? LIVE_KEY : op.opId });
+      changed.add(f);
+    }
   }
-  return out;
+  return { stamps: out, changed };
 }
 
 function listed(op: AppliedOp, key: 'held' | 'set'): string[] {
@@ -169,14 +194,14 @@ interface Merged {
 
 /** Splits the wanted field values into those that apply and those that lose to a newer edit. */
 function mergeFields(store: Store, task: Task, op: OutboxOp, editedAt: string, wanted: Record<string, Json>): Merged {
-  const competing = competingChanges(store, task.id, op);
+  const { stamps, changed } = competingChanges(store, task.id, op);
   const mine: EditStamp = { at: editedAt, key: op.opId };
   const apply: Record<string, Json> = {};
   const conflicts: OutboxConflict[] = [];
   const held: string[] = [];
   for (const [field, value] of Object.entries(wanted)) {
     const current = (task as unknown as Record<string, Json>)[field] ?? null;
-    const theirs = competing.get(field);
+    const theirs = stamps.get(field);
     if (current === value) {
       if (!theirs || isNewer(mine, theirs)) held.push(field);
       continue;
@@ -184,12 +209,12 @@ function mergeFields(store: Store, task: Task, op: OutboxOp, editedAt: string, w
     if (!theirs) { apply[field] = value; continue; }
     if (isNewer(mine, theirs)) {
       apply[field] = value;
-      conflicts.push({ field, kept: value, discarded: current });
+      if (changed.has(field)) conflicts.push({ field, kept: value, discarded: current });
     } else {
       conflicts.push({ field, kept: current, discarded: value });
     }
   }
-  return { apply, conflicts, held };
+  return { apply, conflicts, held: editedFields(Object.fromEntries(held.map((f) => [f, wanted[f]]))) };
 }
 
 function applyOne(store: Store, op: OutboxOp, editedAt: string, opts: ApplyOutboxOptions): { task: Task | null; conflicts: OutboxConflict[]; held: string[] } {
@@ -327,7 +352,7 @@ export function commentIdForOp(opId: string | undefined): string | undefined {
 export interface OnlineWrite<T> {
   task: Task;
   value: T;
-  /** Every field the edit asked for, those it left alone because they were `replaced` included. */
+  /** The fields the edit is about (editedFields), less those it left alone because they were `replaced`. */
   set?: string[];
   /** Of `set`, the fields the edit did not give the value it asks for (a reopen of a task that is not done). */
   unmet?: string[];
@@ -335,13 +360,10 @@ export interface OnlineWrite<T> {
 
 /**
  * The fields that edits the device made after this one, and which got here first, have set: two
- * requests can overtake each other on the way. This one must leave those fields alone. A section
- * belongs to a project, so a later choice of project replaces an earlier choice of section too.
+ * requests can overtake each other on the way. This one must leave those fields alone.
  */
 function replacedFields(store: Store, taskId: string, { opId, deviceId }: OnlineOpIdentity): ReadonlySet<string> {
-  const out = new Set(opId && deviceId ? store.appliedOpsAfter(taskId, deviceId, opId).flatMap((o) => listed(o, 'set')) : []);
-  if (out.has('projectId')) out.add('sectionId');
-  return out;
+  return new Set(opId && deviceId ? store.appliedOpsAfter(taskId, deviceId, opId).flatMap((o) => listed(o, 'set')) : []);
 }
 
 /**
