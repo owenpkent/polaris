@@ -1071,6 +1071,48 @@ test('a project change that arrives after a later choice of section does not spl
   });
 });
 
+test("a queued Board move weighs its section's project against another device's choice of project", async (t) => {
+  const app = fakeApp();
+  t.after(() => app.close());
+  const { store } = app;
+  const [a, b] = ['A', 'B'].map((name) => store.createProject({ name }, 'human'));
+  const [b1, b2] = ['B1', 'B2'].map((name) => store.ensureSection(b.id, name));
+  let n = 0;
+  await withServer(app, {}, async (base) => {
+    // The PC's edit carries an op id, or none (a dashboard from before they had one).
+    const replayed = async (pcFirst: boolean, query: string, pc: object) => {
+      const task = store.createTask({ title: 'Placed twice', projectId: b.id }, 'human');
+      const patch = () => api(base, 'PATCH', `/api/tasks/${task.id}${query && `${query}${++n}`}`, pc);
+      if (pcFirst) await patch();
+      const at = store.timestamp();
+      if (!pcFirst) await patch();
+      const ops = [{ opId: `board_op_${++n}`, kind: 'move_task', taskId: task.id, at, base: task.updatedAt, body: { section: b1.id }, after: [] }];
+      const [r] = (await api(base, 'POST', '/api/outbox', { deviceId: 'device-phone-01', ops })).json.results;
+      const now = store.requireTask(task.id);
+      const history = store.taskHistory(task.id).filter((e) => e.kind === 'task.sync_conflict').length;
+      assert.equal(history, r.conflicts.length);
+      return { r, place: [now.projectId, now.sectionId] };
+    };
+    const toA = { projectId: a.id, sectionId: null };
+    for (const query of ['', '?deviceId=device-pc-0001&opId=pc_op_000']) {
+      const newer = await replayed(true, query, toA);
+      assert.deepEqual(newer.place, [b.id, b1.id]);
+      assert.equal(newer.r.status, 'conflict');
+      assert.deepEqual(newer.r.conflicts.find((c: { field: string }) => c.field === 'projectId'), { field: 'projectId', kept: b.id, discarded: a.id });
+      const older = await replayed(false, query, toA);
+      assert.deepEqual(older.place, [a.id, null]);
+      assert.deepEqual(older.r.conflicts.find((c: { field: string }) => c.field === 'projectId'), { field: 'projectId', kept: a.id, discarded: b.id });
+      // Within the project there is no word about the project.
+      for (const pcFirst of [true, false]) {
+        const same = await replayed(pcFirst, query, { sectionId: b2.id });
+        assert.deepEqual(same.place, [b.id, pcFirst ? b1.id : b2.id]);
+        assert.deepEqual(same.r.conflicts.map((c: { field: string }) => c.field), ['sectionId']);
+      }
+      assert.deepEqual((await replayed(true, query, { priority: 'high' })).r.conflicts, []);
+    }
+  });
+});
+
 test("a Reopen that leaves the status as it is does not hold it against another device's edit", async (t) => {
   const app = fakeApp();
   t.after(() => app.close());

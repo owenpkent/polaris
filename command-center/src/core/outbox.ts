@@ -192,6 +192,18 @@ interface Merged {
   held: string[];
 }
 
+/**
+ * The wanted values with the other half of a place filled in, so that it is weighed, and what it
+ * replaces is reported, like any other field: picking a section asks for its project too, and a
+ * project that does not have the task's section asks for none. The store would do the same, unsaid.
+ */
+function wholePlace(store: Store, task: Task, wanted: Record<string, Json>): Record<string, Json> {
+  const { projectId, sectionId } = wanted;
+  if (sectionId && projectId === undefined) return { ...wanted, projectId: store.projectOfSection(sectionId as string) ?? task.projectId };
+  if (projectId !== undefined && sectionId === undefined && task.sectionId && store.projectOfSection(task.sectionId) !== projectId) return { ...wanted, sectionId: null };
+  return wanted;
+}
+
 /** Splits the wanted field values into those that apply and those that lose to a newer edit. */
 function mergeFields(store: Store, task: Task, op: OutboxOp, editedAt: string, wanted: Record<string, Json>): Merged {
   const { stamps, changed } = competingChanges(store, task.id, op);
@@ -199,7 +211,7 @@ function mergeFields(store: Store, task: Task, op: OutboxOp, editedAt: string, w
   const apply: Record<string, Json> = {};
   const conflicts: OutboxConflict[] = [];
   const held: string[] = [];
-  for (const [field, value] of Object.entries(wanted)) {
+  for (const [field, value] of Object.entries(wholePlace(store, task, wanted))) {
     const current = (task as unknown as Record<string, Json>)[field] ?? null;
     const theirs = stamps.get(field);
     if (current === value) {
@@ -214,7 +226,7 @@ function mergeFields(store: Store, task: Task, op: OutboxOp, editedAt: string, w
       conflicts.push({ field, kept: current, discarded: value });
     }
   }
-  return { apply, conflicts, held: editedFields(Object.fromEntries(held.map((f) => [f, wanted[f]]))) };
+  return { apply, conflicts, held: editedFields(Object.fromEntries(held.map((f) => [f, wanted[f] ?? null]))) };
 }
 
 function applyOne(store: Store, op: OutboxOp, editedAt: string, opts: ApplyOutboxOptions): { task: Task | null; conflicts: OutboxConflict[]; held: string[] } {

@@ -1,6 +1,7 @@
 // A task's section always belongs to its project, whatever order the edits that move it arrive in:
 // two devices changing the project or the section, live or replayed, each naming its own earlier
-// edits, over the real routes and the real merge.
+// edits, over the real routes and the real merge. And a replay that takes the task from where the
+// other device put it, or that does not get its way, says so.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fc from 'fast-check';
@@ -36,18 +37,33 @@ test('the stored section belongs to the stored project after every delivery', as
         const move = { section: { section: sectionId }, 'no section': { section: null }, position: { position: 1 + e.section } }[e.what as 'section'];
         return { ...e, opId: `place_op_${++n}`, at: store.timestamp(), patch, move };
       });
+      // A queue is sent in order, after the saves its device made before it were over.
+      made.forEach((e, i) => { if (e.replayed) e.arrives = Math.max(e.arrives, ...made.slice(0, i).filter((x) => x.device === e.device).map((x) => x.arrives)); });
       const order = made.map((e, i) => ({ e, i })).sort((x, y) => x.e.arrives - y.e.arrives || x.i - y.i);
+      // The device that last changed each half of the place.
+      const by: Record<'projectId' | 'sectionId', string | null> = { projectId: null, sectionId: null };
       for (const { e, i } of order) {
+        const before = store.requireTask(task.id);
+        let conflicts: { field: string; discarded: unknown }[] | null = null;
         const after = made.slice(0, i).filter((x) => x.device === e.device).map((x) => x.opId);
         if (e.replayed) {
           const op = { opId: e.opId, kind: e.patch ? 'update_task' : 'move_task', taskId: task.id, at: e.at, base: task.updatedAt, body: e.patch ?? e.move, after };
-          assert.equal((await api(base, 'POST', '/api/outbox', { deviceId: e.device, ops: [op] })).status, 200);
+          const r = await api(base, 'POST', '/api/outbox', { deviceId: e.device, ops: [op] });
+          assert.equal(r.status, 200);
+          conflicts = r.json.results[0].conflicts;
         } else {
           const query = `?deviceId=${e.device}&opId=${e.opId}${after.length ? `&after=${after.join(',')}` : ''}`;
           const r = e.patch ? await api(base, 'PATCH', `/api/tasks/${task.id}${query}`, e.patch) : await api(base, 'POST', `/api/tasks/${task.id}/move${query}`, e.move);
           assert.equal(r.status, 200);
         }
         const now = store.requireTask(task.id);
+        for (const f of ['projectId', 'sectionId'] as const) {
+          if (now[f] === before[f]) continue;
+          if (conflicts && by[f] && by[f] !== e.device) assert.ok(conflicts.some((c) => c.field === f && c.discarded === before[f]), `${f} replaced unsaid by ${e.opId}`);
+          by[f] = e.device;
+        }
+        if (conflicts && e.patch && now.projectId !== e.patch.projectId) assert.ok(conflicts.some((c) => c.field === 'projectId'), `project of ${e.opId} lost unsaid`);
+        if (conflicts && e.what === 'section' && now.sectionId !== e.move?.section) assert.ok(conflicts.some((c) => c.field === 'sectionId'), `section of ${e.opId} lost unsaid`);
         if (now.sectionId) assert.equal(owner.get(now.sectionId), now.projectId, `after ${e.opId}`);
       }
       // One page's live edits, as the dashboard sends them: the last place chosen stands. A page

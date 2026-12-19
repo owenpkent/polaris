@@ -165,7 +165,7 @@ function resolveMoveBody(store: Store, existing: Task, body: { project?: string 
   if (body.section !== undefined) {
     if (body.section === null) {
       to.sectionId = null;
-    } else if (body.project === undefined && store.hasSection(body.section)) {
+    } else if (body.project === undefined && store.projectOfSection(body.section)) {
       // The Board names a section by its id. That one is meant, with its project, even when the task
       // has been given another project since: it is not the name of a section to make there.
       to.sectionId = body.section;
