@@ -975,6 +975,67 @@ test('a live edit that names an earlier one in `after` stands when that one is r
   });
 });
 
+test('a live edit that arrives after a later one leaves the fields that one set alone', async (t) => {
+  const app = fakeApp();
+  t.after(() => app.close());
+  const { store } = app;
+  const a = store.createProject({ name: 'A' }, 'human');
+  const b = store.createProject({ name: 'B' }, 'human');
+  const inA = store.ensureSection(a.id, 'In A');
+  const task = store.createTask({ title: 'Overtaken', projectId: a.id }, 'human');
+  let n = 0;
+  await withServer(app, {}, async (base) => {
+    // Sends the later edit first, naming the earlier one, then the earlier one.
+    const reversed = async (earlier: [string, string, object?], later: [string, string, object?]) => {
+      const ids = [`edit_op_early_${++n}`, `edit_op_later_${n}`];
+      const send = async ([method, path, body]: [string, string, object?], query: string) => {
+        const r = await api(base, method, `/api/tasks/${task.id}${path}?deviceId=device-rest-test&${query}`, body);
+        assert.equal(r.status, 200, JSON.stringify(r.json));
+        return r.json;
+      };
+      await send(later, `opId=${ids[1]}&after=${ids[0]}`);
+      return await send(earlier, `opId=${ids[0]}`);
+    };
+    const now = () => store.requireTask(task.id);
+
+    await reversed(['PATCH', '', { priority: 'low', title: 'Renamed' }], ['PATCH', '', { priority: 'high' }]);
+    assert.deepEqual([now().priority, now().title], ['high', 'Renamed']);
+    // The later one changed nothing, and still stands.
+    await reversed(['PATCH', '', { priority: 'low' }], ['PATCH', '', { priority: 'high' }]);
+    assert.equal(now().priority, 'high');
+    assert.equal((await reversed(['POST', '/complete'], ['POST', '/reopen'])).task.status, 'open');
+    await reversed(['POST', '/move', { position: 3, section: inA.id }], ['POST', '/move', { position: 9 }]);
+    assert.deepEqual([now().position, now().sectionId], [9, inA.id]);
+    // A section goes with its project: one picked before the project changed must not bring it back.
+    await reversed(['POST', '/move', { section: inA.id }], ['PATCH', '', { projectId: b.id, sectionId: null }]);
+    assert.deepEqual([now().projectId, now().sectionId], [b.id, null]);
+    await reversed(['PATCH', '', { customFields: { one: 1 } }], ['PATCH', '', { customFields: { two: 2 } }]);
+    assert.deepEqual(now().customFields, { one: 1, two: 2 });
+    // Another device's edit is not this device's later one, whatever it names.
+    await api(base, 'PATCH', `/api/tasks/${task.id}?deviceId=device-other-one&opId=edit_op_other_01&after=edit_op_mine_001`, { priority: 'medium' });
+    await api(base, 'PATCH', `/api/tasks/${task.id}?deviceId=device-rest-test&opId=edit_op_mine_001`, { priority: 'low' });
+    assert.equal(now().priority, 'low');
+  });
+});
+
+test("a Reopen that leaves the status as it is does not hold it against another device's edit", async (t) => {
+  const app = fakeApp();
+  t.after(() => app.close());
+  await withServer(app, {}, async (base) => {
+    // Waiting: a stale panel still showed Done. Done: a real return to Open.
+    for (const [status, after, result, final] of [['waiting', 'waiting', 'applied', 'in_progress'], ['done', 'open', 'conflict', 'open']] as const) {
+      const task = app.store.updateTask(app.store.createTask({ title: `Was ${status}` }, 'human').id, { status }, 'human');
+      const queuedAt = app.store.timestamp();
+      const reopened = await api(base, 'POST', `/api/tasks/${task.id}/reopen?deviceId=device-phone-01&opId=edit_op_${status}_1`);
+      assert.equal(reopened.json.task.status, after);
+      const ops = [{ opId: `queued_op_${status}`, kind: 'update_task', taskId: task.id, at: queuedAt, base: task.updatedAt, body: { status: 'in_progress' } }];
+      const replay = await api(base, 'POST', '/api/outbox', { deviceId: 'device-tablet-1', ops });
+      assert.equal(replay.json.results[0].status, result);
+      assert.equal(app.store.requireTask(task.id).status, final);
+    }
+  });
+});
+
 test("a comment's id follows from its op id, live and replayed", async (t) => {
   const app = fakeApp();
   t.after(() => app.close());

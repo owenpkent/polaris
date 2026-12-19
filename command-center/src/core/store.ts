@@ -336,8 +336,9 @@ export class Store {
     }));
   }
 
-  taskHistory(taskId: string): CcEvent[] {
-    return this.db.all<Row>('SELECT * FROM events WHERE task_id = ? ORDER BY id', [taskId]).map((r) => ({
+  /** A task's events, oldest first: all of them, or only those after the event `afterId`. */
+  taskHistory(taskId: string, afterId = 0): CcEvent[] {
+    return this.db.all<Row>('SELECT * FROM events WHERE task_id = ? AND id > ? ORDER BY id', [taskId, afterId]).map((r) => ({
       id: r.id as number, at: r.at as string, kind: r.kind as EventKind, taskId: r.task_id as string | null,
       actor: r.actor as Actor, actorName: (r.actor_name as string | null) ?? null, payload: parseJson(r.payload, {}),
     }));
@@ -364,6 +365,12 @@ export class Store {
 
   appliedOpsForTask(taskId: string): AppliedOp[] {
     return this.db.all<Row>('SELECT * FROM applied_ops WHERE task_id = ? ORDER BY first_event_id', [taskId]).map(appliedOpFromRow);
+  }
+
+  /** The device's edits to a task that were made after the op `opId`, by its own account (`after`). */
+  appliedOpsAfter(taskId: string, deviceId: string, opId: string): AppliedOp[] {
+    return this.db.all<Row>('SELECT * FROM applied_ops WHERE task_id = ? AND device_id = ? AND instr(result, ?) > 0', [taskId, deviceId, opId])
+      .map(appliedOpFromRow).filter((o) => Array.isArray(o.result.after) && o.result.after.includes(opId));
   }
 
   lastEventId(): number {

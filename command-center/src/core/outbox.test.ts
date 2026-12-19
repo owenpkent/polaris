@@ -565,3 +565,19 @@ test("a change the CLI commits just before an edit's transaction is not taken fo
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('a live edit reads only the events it made, not the whole history of the task', () => {
+  const { store } = storeAt('2026-09-21T08:00:00.000Z');
+  const task = store.createTask({ title: 'Long history' });
+  for (let i = 0; i < 5; i++) store.updateTask(task.id, { notes: `Draft ${i}` }, 'human');
+  const read: number[] = [];
+  const real = store.taskHistory.bind(store);
+  store.taskHistory = (id, afterId) => {
+    const events = real(id, afterId);
+    read.push(events.length);
+    return events;
+  };
+  edit(store, 'op_short0001', task.id, { priority: 'low' });
+  assert.deepEqual(read, [1]);
+  assert.equal(real(task.id).length, 7);
+});

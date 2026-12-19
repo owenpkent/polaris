@@ -210,16 +210,33 @@ const MAX_AFTER = 20
 // earlier save for somebody else's change, made when it arrived. So for it an edit is timed no
 // earlier than the moment the last of the saves it follows was over, by when that save had reached
 // the server or never would. It then wins over them, and the server records what it replaced. A
-// save this page knows nothing of (it was reloaded) was over within a request's deadline of the
-// edit, since it started first. The margin is for the server's clock, which is known only to within
+// save that was over when the edit was queued has its time stored with the edit (`overAt`), for a
+// page that was reloaded since. One that was still out then was over within a request's deadline of
+// the edit, since it started first. The margin is for the server's clock, which is known only to within
 // the time a request takes; the server puts a time that is still to come at its own now.
 const LONGEST_SEND_MS = 15000
 const CLOCK_MARGIN_MS = 1000
+// The last time a Date can hold: sending must never fail on a clock.
+const MAX_DATE_MS = 8.64e15
+const overAtOf = (opId) => sentEdits.find((s) => s.opId === opId)?.overAt ?? null
 function timeAfterOwnSaves(op) {
   const at = Date.parse(op.at)
-  if (!op.after || Number.isNaN(at)) return op.at
-  const over = op.after.map((opId) => sentEdits.find((s) => s.opId === opId)?.overAt ?? at + LONGEST_SEND_MS)
-  return new Date(Math.max(at, ...over.map((ms) => ms + CLOCK_MARGIN_MS))).toISOString()
+  if (!op.after || Number.isNaN(at)) return -Infinity
+  return Math.max(...op.after.map((opId, i) => (overAtOf(opId) ?? op.overAt?.[i] ?? at + LONGEST_SEND_MS) + CLOCK_MARGIN_MS))
+}
+
+// Moves entries that are already timed to after the saves they follow. Only an edit that follows one
+// moves, and the later edits to the same task with it: another task's edit keeps the time it was
+// made, or it would win over a change made since that it never came after.
+function afterOwnSaves(entries, offsetMs) {
+  const lastOf = new Map()
+  return entries.map(([key, op, at]) => {
+    const own = Date.parse(at)
+    if (Number.isNaN(own)) return [key, op, at]
+    const t = Math.min(Math.max(own, timeAfterOwnSaves(op) + (Number.isFinite(offsetMs) ? offsetMs : 0), (lastOf.get(op.taskId) ?? -Infinity) + 1), MAX_DATE_MS)
+    lastOf.set(op.taskId, t)
+    return [key, op, new Date(t).toISOString()]
+  })
 }
 
 const fieldsSet = (kind, body) => (kind === 'complete_task' || kind === 'reopen_task' ? ['status'] : Object.keys(body ?? {}))
@@ -523,7 +540,7 @@ async function queueWrite({ baseUrl, origin = connectionOrigin(baseUrl), myTasks
     const position = typeof body.position === 'number' && Number.isFinite(body.position) ? body.position : await nextCachedPosition({ subtask: Boolean(body.parentId) })
     if (position !== undefined) opBody.position = position
   }
-  await getQueue().put(key, { origin, opId, kind, taskId, at, base, body: opBody, ...(after.length ? { after } : {}) })
+  await getQueue().put(key, { origin, opId, kind, taskId, at, base, body: opBody, ...(after.length ? { after, overAt: after.map(overAtOf) } : {}) })
   // The count ("2 changes waiting") is published once the copy shows the edit too, not between
   // the two: a reload in that gap found the edit queued and the copy without it, so a task
   // completed in local mode came back open (the weekly UI run of 2026-11-23). It is published
@@ -651,8 +668,8 @@ export function flushOutbox(baseUrl, token) {
 
 const encoder = new TextEncoder()
 
-// The op as the server takes it: `origin` is this side's bookkeeping and the schema is strict.
-function wireOp({ origin, ...op }) {
+// The op as the server takes it: `origin` and `overAt` are this side's bookkeeping and the schema is strict.
+function wireOp({ origin, overAt, ...op }) {
   return op
 }
 
@@ -783,10 +800,10 @@ async function doFlush(origin, token) {
         const left = []
         for (const [key, op] of entries) {
           const still = withoutReplaced(op)
-          if (still) left.push([key, { ...still, at: timeAfterOwnSaves(op) }])
+          if (still) left.push([key, still])
           else await getQueue().delete(key)
         }
-        entries = timed(left)
+        entries = afterOwnSaves(timed(left), offsetMs)
         continue
       }
       // A gateway error means still offline. Anything else is the server refusing the batch, which

@@ -143,7 +143,15 @@ function editIdentity(url: URL): OnlineOpIdentity {
   });
 }
 
-const fieldsIn = (patch: object): string[] => Object.entries(patch).filter(([, v]) => v !== undefined).map(([k]) => k);
+// Custom fields are merged key by key, so one edit of them does not replace another.
+const fieldsIn = (patch: object): string[] => Object.entries(patch).filter(([k, v]) => v !== undefined && k !== 'customFields').map(([k]) => k);
+
+/** What is left of an edit once the fields a later one has already set are taken out (core/outbox.ts). */
+const without = <T extends object>(patch: T, replaced: ReadonlySet<string>, fieldOf = (key: string) => key): T =>
+  Object.fromEntries(Object.entries(patch).filter(([k]) => !replaced.has(fieldOf(k)))) as T;
+
+// A move names the project and the section by ref; the task has their ids.
+const movedField = (key: string): string => (key === 'project' || key === 'section' ? `${key}Id` : key);
 
 /** Turns a move body (project ref, section name or id) into the ids Store.moveTask takes. */
 function resolveMoveBody(store: Store, existing: Task, body: { project?: string | null; section?: string | null; parentId?: string | null; position?: number }): MoveTarget {
@@ -322,10 +330,10 @@ export function registerRestRoutes(router: Router, app: App, opts: HttpServerOpt
 
   router.add('PATCH', '/api/tasks/:id', (ctx) => {
     const { ifUpdatedAt, ...patch } = parseBody(taskPatchBodySchema, ctx.body);
-    const task = applyOnlineOnce(store, editIdentity(ctx.url), () => {
-      const value = store.updateTask(ctx.params.id, patch, 'human', { ifUpdatedAt });
+    const task = applyOnlineOnce(store, editIdentity(ctx.url), (replaced) => {
+      const value = store.updateTask(ctx.params.id, without(patch, replaced), 'human', { ifUpdatedAt });
       return { task: value, value, set: fieldsIn(patch) };
-    }, () => store.requireTask(ctx.params.id));
+    }, () => store.requireTask(ctx.params.id), ctx.params.id);
     sendJson(ctx.res, 200, { task });
   });
 
@@ -337,10 +345,10 @@ export function registerRestRoutes(router: Router, app: App, opts: HttpServerOpt
   });
 
   router.add('POST', '/api/tasks/:id/complete', (ctx) => {
-    const { task, next } = applyOnlineOnce(store, editIdentity(ctx.url), () => {
-      const value = store.completeTask(ctx.params.id, 'human');
+    const { task, next } = applyOnlineOnce(store, editIdentity(ctx.url), (replaced) => {
+      const value = replaced.has('status') ? { task: store.requireTask(ctx.params.id), next: null } : store.completeTask(ctx.params.id, 'human');
       return { task: value.task, value, set: ['status'] };
-    }, () => ({ task: store.requireTask(ctx.params.id), next: null }));
+    }, () => ({ task: store.requireTask(ctx.params.id), next: null }), ctx.params.id);
     sendJson(ctx.res, 200, { task, next });
   });
 
@@ -370,20 +378,22 @@ export function registerRestRoutes(router: Router, app: App, opts: HttpServerOpt
   });
 
   router.add('POST', '/api/tasks/:id/reopen', (ctx) => {
-    const task = applyOnlineOnce(store, editIdentity(ctx.url), () => {
-      const value = store.reopenTask(ctx.params.id, 'human');
-      return { task: value, value, set: ['status'] };
-    }, () => store.requireTask(ctx.params.id));
+    const task = applyOnlineOnce(store, editIdentity(ctx.url), (replaced) => {
+      const value = replaced.has('status') ? store.requireTask(ctx.params.id) : store.reopenTask(ctx.params.id, 'human');
+      // Reopening leaves a task that is Waiting or In progress as it is, and then says nothing about
+      // its status that another device's edit would have to beat.
+      return { task: value, value, set: ['status'], unmet: value.status === 'open' ? [] : ['status'] };
+    }, () => store.requireTask(ctx.params.id), ctx.params.id);
     sendJson(ctx.res, 200, { task });
   });
 
   router.add('POST', '/api/tasks/:id/move', (ctx) => {
     const body = parseBody(moveTaskBodySchema, ctx.body);
-    const task = applyOnlineOnce(store, editIdentity(ctx.url), () => {
-      const to = resolveMoveBody(store, store.requireTask(ctx.params.id), body);
+    const task = applyOnlineOnce(store, editIdentity(ctx.url), (replaced) => {
+      const to = resolveMoveBody(store, store.requireTask(ctx.params.id), without(body, replaced, movedField));
       const value = store.moveTask(ctx.params.id, to, 'human');
-      return { task: value, value, set: fieldsIn(to) };
-    }, () => store.requireTask(ctx.params.id));
+      return { task: value, value, set: fieldsIn(body).map(movedField) };
+    }, () => store.requireTask(ctx.params.id), ctx.params.id);
     sendJson(ctx.res, 200, { task });
   });
 

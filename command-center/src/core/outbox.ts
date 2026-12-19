@@ -74,10 +74,10 @@ interface EditStamp {
   key: string;
 }
 
-// Sorts above every op id, so a live edit wins a tie: its time is when the server saw it, while an
-// op's is only what the device claims, and may have been clamped to now.
 // For a live edit its own device says was made after the op: no clock has a say in that.
 const CERTAINLY_LATER = '~';
+// Sorts above every op id, so a live edit wins a tie: its time is when the server saw it, while an
+// op's is only what the device claims, and may have been clamped to now.
 const LIVE_KEY = '￿';
 
 function isNewer(a: EditStamp, b: EditStamp): boolean {
@@ -136,10 +136,16 @@ function competingChanges(store: Store, taskId: string, { opId, base, deviceId, 
     const live = op.result.live === true;
     if (op.deviceId === deviceId && (!live || after.includes(op.opId))) continue;
     if (op.appliedAt <= (base ?? made!.appliedAt)) continue;
-    const held = Array.isArray(op.result.held) ? (op.result.held as string[]) : [];
-    for (const f of held) hold(out, f, { at: madeAfterThis(op) ? CERTAINLY_LATER : op.editedAt, key: live ? LIVE_KEY : op.opId });
+    // One made after this op by the device's own account stands for every field it set.
+    if (madeAfterThis(op)) for (const f of listed(op, 'set')) hold(out, f, { at: CERTAINLY_LATER, key: LIVE_KEY });
+    for (const f of listed(op, 'held')) hold(out, f, { at: op.editedAt, key: live ? LIVE_KEY : op.opId });
   }
   return out;
+}
+
+function listed(op: AppliedOp, key: 'held' | 'set'): string[] {
+  const fields = op.result[key];
+  return Array.isArray(fields) ? (fields as string[]) : [];
 }
 
 function hold(out: Map<string, EditStamp>, field: string, stamp: EditStamp): void {
@@ -264,7 +270,7 @@ export function applyOutbox(store: Store, ops: OutboxOp[], opts: ApplyOutboxOpti
   return ops.map((op): OutboxResult => {
     const seen = store.getAppliedOp(op.opId);
     if (seen) {
-      const { held: _held, live: _live, after: _after, ...result } = seen.result as unknown as OutboxResult & { held?: string[]; live?: boolean; after?: string[] };
+      const { held: _held, live: _live, after: _after, set: _set, ...result } = seen.result as unknown as OutboxResult & { held?: string[]; live?: boolean; after?: string[]; set?: string[] };
       return { ...result, status: 'duplicate' };
     }
 
@@ -317,16 +323,38 @@ export function commentIdForOp(opId: string | undefined): string | undefined {
   return opId && /^op_[0-9a-z]{16}$/.test(opId) ? `c_${opId.slice(3)}` : undefined;
 }
 
+/** What a live write did. An edit, as opposed to a create or a comment, says which fields it `set`. */
+export interface OnlineWrite<T> {
+  task: Task;
+  value: T;
+  /** Every field the edit asked for, those it left alone because they were `replaced` included. */
+  set?: string[];
+  /** Of `set`, the fields the edit did not give the value it asks for (a reopen of a task that is not done). */
+  unmet?: string[];
+}
+
 /**
- * Runs a write that a dashboard sent online, once per op id. An edit says which fields it `set`. It
+ * The fields that edits the device made after this one, and which got here first, have set: two
+ * requests can overtake each other on the way. This one must leave those fields alone. A section
+ * belongs to a project, so a later choice of project replaces an earlier choice of section too.
+ */
+function replacedFields(store: Store, taskId: string, { opId, deviceId }: OnlineOpIdentity): ReadonlySet<string> {
+  const out = new Set(opId && deviceId ? store.appliedOpsAfter(taskId, deviceId, opId).flatMap((o) => listed(o, 'set')) : []);
+  if (out.has('projectId')) out.add('sectionId');
+  return out;
+}
+
+/**
+ * Runs a write that a dashboard sent online, once per op id. An edit names its task, is told which
+ * of its fields are already `replaced` (replacedFields), and says which it `set`. It
  * is recorded as `live`, which is how a later op from the same device is told from it, with the
  * fields that already had the value as `held` (competingChanges). A dashboard that never
  * saw the answer queues the same op and replays it through applyOutbox, which finds it recorded
  * here and reports a duplicate. `write` returns the task the op belongs to, and `again` answers
  * an op id that was already applied. Without an op id the write just runs.
  */
-export function applyOnlineOnce<T>(store: Store, ident: OnlineOpIdentity, write: () => { task: Task; value: T; set?: string[] }, again: (taskId: string) => T): T {
-  if (!ident.opId) return write().value;
+export function applyOnlineOnce<T>(store: Store, ident: OnlineOpIdentity, write: (replaced: ReadonlySet<string>) => OnlineWrite<T>, again: (taskId: string) => T, editOf?: string): T {
+  if (!ident.opId) return write(new Set()).value;
   const opId = ident.opId;
   const seen = store.getAppliedOp(opId);
   if (seen) {
@@ -336,12 +364,13 @@ export function applyOnlineOnce<T>(store: Store, ident: OnlineOpIdentity, write:
   return store.db.transaction(() => {
     // Read once the write lock is held, so the events after it are this write's own (applyOutbox).
     const firstEventId = store.lastEventId();
-    const { task, value, set } = write();
+    const replaced = editOf === undefined ? new Set<string>() : replacedFields(store, editOf, ident);
+    const { task, value, set, unmet = [] } = write(replaced);
     const result: OutboxResult = { opId, taskId: task.id, title: task.title, status: 'applied', conflicts: [], error: null };
     let edit = {};
     if (set) {
-      const changed = new Set(store.taskHistory(task.id).filter((e) => e.id > firstEventId).flatMap(changedFields));
-      edit = { live: true, held: set.filter((f) => !changed.has(f)), ...(ident.after?.length ? { after: ident.after } : {}) };
+      const changed = new Set(store.taskHistory(task.id, firstEventId).flatMap(changedFields));
+      edit = { live: true, set, held: set.filter((f) => !changed.has(f) && !replaced.has(f) && !unmet.includes(f)), ...(ident.after?.length ? { after: ident.after } : {}) };
     }
     store.recordAppliedOp({
       opId, deviceId: ident.deviceId ?? 'online', taskId: task.id, editedAt: store.timestamp(),

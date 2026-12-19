@@ -338,6 +338,62 @@ describe('a live save and a queued one to the same field', () => {
     expect(conflictsOf(store, id)).toHaveLength(1)
   })
 
+  // The app is closed with both edits queued, so what the page knew of A's earlier save is gone.
+  // A's edit is timed after that save by the time stored with it, and B's, which follows nothing, is
+  // sent with the time it was made: the PC's newer change to B stands.
+  test.each([['', false], [', and one that hung', true]])("with an older server, after a restart, an edit does not move another task's%s", async (_name, hung) => {
+    vi.useFakeTimers()
+    vi.setSystemTime(START - 600000)
+    const store = openStore(':memory:', { now: () => new Date().toISOString() })
+    const [a, b] = ['A', 'B'].map((title) => store.createTask({ title }))
+    const client = createApiClient('http://x', 'tok')
+    const queue = memoryBackend()
+    setOutboxBackend(queue)
+    let away = false
+    const sent = []
+    const results = []
+    global.fetch = vi.fn((url, init) => {
+      if (url === 'http://x/api/outbox') {
+        const { ops } = JSON.parse(init.body)
+        if (ops.some((o) => 'after' in o)) return Promise.resolve(jsonResponse(400, { error: { message: 'ops.0: Unrecognized key: "after"' } }))
+        sent.push(...ops)
+        return replay(store, init, results)
+      }
+      if (away === 'hangs') return hang(init)
+      if (away) return Promise.reject(new TypeError('Failed to fetch'))
+      const id = new URL(url).pathname.split('/')[3]
+      if (init?.method === 'PATCH') return Promise.resolve(jsonResponse(200, { task: store.updateTask(id, JSON.parse(init.body), 'human') }))
+      if (id) return Promise.resolve(jsonResponse(200, { task: store.requireTask(id), subtasks: [], comments: [] }))
+      return Promise.resolve(jsonResponse(200, { events: [], headId: 1, now: new Date().toISOString() }))
+    })
+    const at = (ms) => vi.advanceTimersByTimeAsync(START + ms - Date.now())
+    await client.updateTask(a.id, { title: 'A again' })
+    for (const t of [a, b]) await client.getTask(t.id)
+    await at(0)
+    away = hung ? 'hangs' : true
+    const first = hung ? client.updateTask(a.id, { title: 'A hangs' }) : null
+    if (hung) await at(100)
+    away = true
+    await client.updateTask(a.id, { priority: 'low' })
+    await at(1000)
+    await client.updateTask(b.id, { priority: 'high' })
+    await at(10000)
+    store.updateTask(b.id, { priority: 'medium' }, 'human')
+    await at(20000)
+    await first
+    setOutboxBackend(queue)
+    await at(300000)
+    away = false
+    await flushOutbox('http://x', 'tok')
+    const of = (id) => sent.filter((o) => o.taskId === id && o.body.priority)
+    expect(of(b.id).map((o) => o.at)).toEqual([new Date(START + 1000).toISOString()])
+    expect(store.requireTask(b.id).priority).toBe('medium')
+    expect(store.requireTask(a.id).priority).toBe('low')
+    // Only an edit made while another save of the same task was still out is timed later.
+    expect(Date.parse(of(a.id)[0].at) - START).toBe(hung ? 16100 : 0)
+    expect(sent.some((o) => 'overAt' in o)).toBe(false)
+  })
+
   // None, Low, and back to None. Low never reaches the server. None does, finds None there, and
   // its answer is lost, so both are queued. None is the last thing the owner chose.
   test('going back to the value the task had is kept when the save before it is replayed', async () => {
