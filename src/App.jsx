@@ -30,6 +30,7 @@ import { subscribeNativeShares, subscribeNotificationTaps } from './command-cent
 import { parseTaskParam, stripTaskParam } from './command-center/reminders'
 import ReminderScheduler from './command-center/ReminderScheduler'
 import AppUpdateScheduler from './command-center/AppUpdateScheduler'
+import PullToRefresh from './command-center/PullToRefresh'
 import AppUpdatePrompt from './command-center/AppUpdatePrompt'
 
 // Each view's icon is drawn by the sidebar and the drawer (src/NavItem.jsx); the phone tab bar
@@ -228,6 +229,7 @@ export default function App() {
         />
         <OfflineBanner onConnect={() => setTab('settings')} />
         <ReminderScheduler />
+        <PullToRefresh />
         <AppUpdateScheduler />
         <AppUpdatePrompt />
         <JobWarningsBanner />

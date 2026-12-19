@@ -1,7 +1,8 @@
 import { describe, test, expect, vi, afterEach, beforeEach } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import AgentSettings from './AgentSettings'
-import { markOffline, resetOfflineStatus } from './offlineStatus'
+import { markOffline, markOnline, resetOfflineStatus } from './offlineStatus'
+import { reconnectNow } from './reconnect'
 import { useDefaultAgentName, resetDefaultAgentNameCache } from './defaultAgentName'
 
 const api = {
@@ -15,6 +16,7 @@ beforeEach(() => {
   for (const fn of Object.values(api)) fn.mockReset()
   resetDefaultAgentNameCache()
   connection.connected = true
+  connection.api = api
 })
 
 afterEach(() => {
@@ -153,5 +155,86 @@ describe('AgentSettings', () => {
 
     const input = await screen.findByLabelText('Default agent name')
     expect(input.disabled).toBe(true)
+  })
+})
+
+describe('AgentSettings after a refresh', () => {
+  const probe = { getEvents: async () => ({}) }
+
+  test('shows the server name after a pull to refresh and after the server comes back from offline', async () => {
+    api.getAgentSettings.mockResolvedValue({ defaultAgentName: 'claude-code' })
+    render(<AgentSettings />)
+    await waitFor(() => expect(screen.getByLabelText('Default agent name').value).toBe('claude-code'))
+
+    api.getAgentSettings.mockResolvedValue({ defaultAgentName: 'codex' })
+    await act(async () => { await reconnectNow(probe) })
+    await waitFor(() => expect(screen.getByLabelText('Default agent name').value).toBe('codex'))
+
+    act(() => markOffline())
+    api.getAgentSettings.mockResolvedValue({ defaultAgentName: 'scribe' })
+    act(() => markOnline())
+    await waitFor(() => expect(screen.getByLabelText('Default agent name').value).toBe('scribe'))
+  })
+
+  test('a name being typed is kept when a refresh lands', async () => {
+    api.getAgentSettings.mockResolvedValue({ defaultAgentName: 'claude-code' })
+    render(<AgentSettings />)
+    await waitFor(() => expect(screen.getByLabelText('Default agent name').value).toBe('claude-code'))
+    fireEvent.change(screen.getByLabelText('Default agent name'), { target: { value: 'mine' } })
+
+    api.getAgentSettings.mockResolvedValue({ defaultAgentName: 'codex' })
+    await act(async () => { await reconnectNow(probe) })
+    expect(api.getAgentSettings).toHaveBeenCalledTimes(2)
+    expect(screen.getByLabelText('Default agent name').value).toBe('mine')
+  })
+
+  test('a refresh held from the last server does not replace the new server\'s name after a switch', async () => {
+    api.getAgentSettings.mockResolvedValue({ defaultAgentName: 'claude-code' })
+    const { rerender } = render(<AgentSettings />)
+    await waitFor(() => expect(screen.getByLabelText('Default agent name').value).toBe('claude-code'))
+
+    let release
+    api.getAgentSettings.mockReturnValueOnce(new Promise((resolve) => { release = resolve }))
+    await act(async () => { await reconnectNow(probe) })
+    expect(api.getAgentSettings).toHaveBeenCalledTimes(2)
+
+    connection.api = { ...api, getAgentSettings: vi.fn().mockResolvedValue({ defaultAgentName: 'codex' }) }
+    rerender(<AgentSettings />)
+    await waitFor(() => expect(screen.getByLabelText('Default agent name').value).toBe('codex'))
+
+    await act(async () => { release({ defaultAgentName: 'claude-code' }) })
+    expect(screen.getByLabelText('Default agent name').value).toBe('codex')
+  })
+
+  test('a refresh held from the last server that fails shows no error after a switch', async () => {
+    api.getAgentSettings.mockResolvedValue({ defaultAgentName: 'claude-code' })
+    const { rerender } = render(<AgentSettings />)
+    await waitFor(() => expect(screen.getByLabelText('Default agent name').value).toBe('claude-code'))
+
+    let fail
+    api.getAgentSettings.mockReturnValueOnce(new Promise((resolve, reject) => { fail = reject }))
+    await act(async () => { await reconnectNow(probe) })
+
+    connection.api = { ...api, getAgentSettings: vi.fn().mockResolvedValue({ defaultAgentName: 'codex' }) }
+    rerender(<AgentSettings />)
+    await waitFor(() => expect(screen.getByLabelText('Default agent name').value).toBe('codex'))
+
+    await act(async () => { fail(new Error('old server is down')) })
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  test('a refresh does not read while a save is out', async () => {
+    api.getAgentSettings.mockResolvedValue({ defaultAgentName: 'claude-code' })
+    let finish
+    api.updateAgentSettings.mockReturnValue(new Promise((resolve) => { finish = resolve }))
+    render(<AgentSettings />)
+    await waitFor(() => expect(screen.getByLabelText('Default agent name').value).toBe('claude-code'))
+    const input = screen.getByLabelText('Default agent name')
+    fireEvent.change(input, { target: { value: 'mine' } })
+    fireEvent.blur(input)
+
+    await act(async () => { await reconnectNow(probe) })
+    expect(api.getAgentSettings).toHaveBeenCalledTimes(1)
+    await act(async () => { finish({ defaultAgentName: 'mine' }) })
   })
 })

@@ -309,10 +309,12 @@ export class Store {
 
   // ---------------------------------------------------------------- events
 
-  private emit(kind: EventKind, taskId: string | null, who: ActorInput, payload: Record<string, Json> = {}): void {
+  // `at` is for a change to a task: its event carries the same time as the task's updatedAt, so a
+  // device that has seen that version is never told the change came after it (core/outbox.ts).
+  private emit(kind: EventKind, taskId: string | null, who: ActorInput, payload: Record<string, Json> = {}, at: string = this.now()): void {
     const { actor, name } = normalizeActorInput(who);
     this.db.run('INSERT INTO events (at, kind, task_id, actor, actor_name, payload) VALUES (?, ?, ?, ?, ?, ?)',
-      [this.now(), kind, taskId, actor, name, JSON.stringify(payload)]);
+      [at, kind, taskId, actor, name, JSON.stringify(payload)]);
   }
 
   recordEvent(kind: EventKind, taskId: string | null, actor: ActorInput, payload: Record<string, Json> = {}): void {
@@ -334,8 +336,9 @@ export class Store {
     }));
   }
 
-  taskHistory(taskId: string): CcEvent[] {
-    return this.db.all<Row>('SELECT * FROM events WHERE task_id = ? ORDER BY id', [taskId]).map((r) => ({
+  /** A task's events, oldest first: all of them, or only those after the event `afterId`. */
+  taskHistory(taskId: string, afterId = 0): CcEvent[] {
+    return this.db.all<Row>('SELECT * FROM events WHERE task_id = ? AND id > ? ORDER BY id', [taskId, afterId]).map((r) => ({
       id: r.id as number, at: r.at as string, kind: r.kind as EventKind, taskId: r.task_id as string | null,
       actor: r.actor as Actor, actorName: (r.actor_name as string | null) ?? null, payload: parseJson(r.payload, {}),
     }));
@@ -362,6 +365,12 @@ export class Store {
 
   appliedOpsForTask(taskId: string): AppliedOp[] {
     return this.db.all<Row>('SELECT * FROM applied_ops WHERE task_id = ? ORDER BY first_event_id', [taskId]).map(appliedOpFromRow);
+  }
+
+  /** The device's edits to a task that were made after the op `opId`, by its own account (`after`). */
+  appliedOpsAfter(taskId: string, deviceId: string, opId: string): AppliedOp[] {
+    return this.db.all<Row>('SELECT * FROM applied_ops WHERE task_id = ? AND device_id = ? AND instr(result, ?) > 0', [taskId, deviceId, opId])
+      .map(appliedOpFromRow).filter((o) => Array.isArray(o.result.after) && o.result.after.includes(opId));
   }
 
   lastEventId(): number {
@@ -449,6 +458,11 @@ export class Store {
   }
 
   // -------------------------------------------------------------- sections
+
+  /** The id of the project the section `id` belongs to, or undefined when there is no such section. */
+  projectOfSection(id: string): string | undefined {
+    return this.db.get<{ project_id: string }>('SELECT project_id FROM sections WHERE id = ?', [id])?.project_id;
+  }
 
   listSections(projectId: string): Section[] {
     return this.db.all<Row>('SELECT * FROM sections WHERE project_id = ? ORDER BY position', [projectId]).map((r) => ({
@@ -630,6 +644,10 @@ export class Store {
         if (kids > 0 || talk > 0) throw new ConflictError('The task has changed since it was read.');
       }
       if (patch.parentId && this.isAncestor(id, patch.parentId)) throw new ValidationError('a task cannot be nested under its own subtask');
+      // A section belongs to a project, so a task given another project leaves its section, as in moveTask.
+      if (patch.projectId !== undefined && patch.projectId !== before.projectId && patch.sectionId === undefined && before.sectionId) {
+        if (this.projectOfSection(before.sectionId) !== patch.projectId) patch = { ...patch, sectionId: null };
+      }
 
       // Finishing a task is not a field write. It stamps completed_at, emits task.completed (which
       // is what rules trigger on and what the history shows) and spawns the next occurrence of a
@@ -697,9 +715,10 @@ export class Store {
       // position is one order across every project and section, so a task re-filed elsewhere
       // keeps its number and its place in the list.
       sets.push('updated_at = ?');
-      params.push(this.now(), id);
+      const now = this.now();
+      params.push(now, id);
       this.db.run(`UPDATE tasks SET ${sets.join(', ')} WHERE id = ?`, params);
-      this.emit('task.updated', id, actor, { changes });
+      this.emit('task.updated', id, actor, { changes }, now);
       return this.requireTask(id);
     });
   }
@@ -728,7 +747,7 @@ export class Store {
       if (before.status === 'done') return { task: before, next: null };
       const now = this.now();
       this.db.run(`UPDATE tasks SET status = 'done', completed_at = ?, updated_at = ? WHERE id = ?`, [now, now, id]);
-      this.emit('task.completed', id, actor, { previousStatus: before.status });
+      this.emit('task.completed', id, actor, { previousStatus: before.status }, now);
       let next: Task | null = null;
       if (before.recurrence && this.nextOccurrence) {
         const from = before.dueAt ?? this.today();
@@ -806,8 +825,9 @@ export class Store {
     return this.db.transaction(() => {
       const before = this.requireTask(id);
       if (before.status !== 'done' && before.status !== 'dropped') return before;
-      this.db.run(`UPDATE tasks SET status = 'open', completed_at = NULL, updated_at = ? WHERE id = ?`, [this.now(), id]);
-      this.emit('task.reopened', id, actor, { previousStatus: before.status });
+      const now = this.now();
+      this.db.run(`UPDATE tasks SET status = 'open', completed_at = NULL, updated_at = ? WHERE id = ?`, [now, id]);
+      this.emit('task.reopened', id, actor, { previousStatus: before.status }, now);
       return this.requireTask(id);
     });
   }
@@ -832,12 +852,13 @@ export class Store {
       const position = to.position ?? before.position;
       if (!Number.isFinite(position)) throw new ValidationError('position must be a number');
       if (projectId === before.projectId && sectionId === before.sectionId && parentId === before.parentId && position === before.position) return before;
+      const now = this.now();
       this.db.run('UPDATE tasks SET project_id = ?, section_id = ?, parent_id = ?, position = ?, updated_at = ? WHERE id = ?',
-        [projectId, sectionId, parentId, position, this.now(), id]);
+        [projectId, sectionId, parentId, position, now, id]);
       this.emit('task.moved', id, actor, {
         from: { projectId: before.projectId, sectionId: before.sectionId, parentId: before.parentId, position: before.position },
         to: { projectId, sectionId, parentId, position },
-      });
+      }, now);
       return this.requireTask(id);
     });
   }
@@ -995,14 +1016,15 @@ export class Store {
    * 'rule' so the loop guard sees them. The self-declared name on `actor` is stored as the
    * comment's author_name only when it actually names this comment's author (author === the
    * normalized actor): a name riding on an actor used only to log a system-generated comment
-   * (markSourceGone, the recurrence note) must not be attached to that system message.
+   * (markSourceGone, the recurrence note) must not be attached to that system message. `opts.id` is
+   * for a comment a dashboard sent, whose id follows from its op id (core/outbox.ts).
    */
-  addComment(taskId: string, body: string, author: Comment['author'] = 'human', actor: ActorInput = author): Comment {
+  addComment(taskId: string, body: string, author: Comment['author'] = 'human', actor: ActorInput = author, opts: { id?: string } = {}): Comment {
     this.requireTask(taskId);
     if (!body.trim()) throw new ValidationError('comment body must not be empty');
     const { actor: who, name } = normalizeActorInput(actor);
     const authorName = who === author ? name : null;
-    const c: Comment = { id: newId('c'), taskId, author, authorName, body, createdAt: this.now() };
+    const c: Comment = { id: opts.id ?? newId('c'), taskId, author, authorName, body, createdAt: this.now() };
     this.db.run('INSERT INTO comments (id, task_id, author, author_name, body, created_at) VALUES (?, ?, ?, ?, ?, ?)',
       [c.id, taskId, author, authorName, body, c.createdAt]);
     this.emit('comment.added', taskId, actor, { commentId: c.id });

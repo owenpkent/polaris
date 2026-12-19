@@ -1,5 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { applyOnlineOnce, applyOutbox, openStore, type OutboxOp, type Store } from './index.ts';
 import { nextOccurrence, todayIn } from '../automation/index.ts';
 
@@ -407,4 +410,174 @@ test('an offline reorder loses to a newer move of the same task, and wins over a
   assert.equal(won.status, 'conflict');
   assert.deepEqual(won.conflicts.map((x) => x.field), ['position']);
   assert.deepEqual(store.searchTasks({ orderBy: 'position' }).map((t) => t.title), ['a', 'c', 'b']);
+});
+
+test('a replay of an edit the server already took changes nothing, and a newer edit made after it is kept', () => {
+  const { store, setNow } = storeAt('2026-09-21T08:00:00.000Z');
+  const task = store.createTask({ title: 'Original' });
+  // The phone's live write is applied at 10:00, but its answer never arrives, so it is queued as it was made.
+  setNow('2026-09-21T10:00:00.000Z');
+  store.updateTask(task.id, { title: 'From the phone' });
+  const replay = (opId: string) => op({ opId, kind: 'update_task', taskId: task.id, base: task.updatedAt, at: '2026-09-21T10:00:00.000Z', body: { title: 'From the phone' } });
+
+  setNow('2026-09-21T10:00:15.000Z');
+  const [same] = applyOutbox(store, [replay('op_replay_one')]);
+  assert.notEqual(same.status, 'conflict');
+  assert.equal(store.requireTask(task.id).title, 'From the phone');
+  assert.equal(store.taskHistory(task.id).filter((e) => e.kind === 'task.sync_conflict').length, 0);
+
+  // Another device then changes the title. A second replay of the old edit, with its own time
+  // and base, loses to it as a recorded conflict, however late it arrives.
+  setNow('2026-09-21T10:00:20.000Z');
+  store.updateTask(task.id, { title: 'From the PC' });
+  setNow('2026-09-21T10:00:40.000Z');
+  const [late] = applyOutbox(store, [replay('op_replay_two')]);
+  assert.equal(late.status, 'conflict');
+  assert.equal(store.requireTask(task.id).title, 'From the PC');
+  assert.equal(store.taskHistory(task.id).filter((e) => e.kind === 'task.sync_conflict').length, 1);
+});
+
+test('two edits from one device, sent in the order they were made with the same base, end on the later one', () => {
+  // What the dashboard queues for "save title A, then save title B" while offline: one device, both
+  // edits made against the version before either, A at +0s and B at +5s, sent A then B.
+  const { store, setNow } = storeAt('2026-09-21T08:00:00.000Z');
+  const task = store.createTask({ title: 'Original' });
+  setNow('2026-09-21T12:00:00.000Z');
+  const edit = (opId: string, at: string, title: string) => op({ opId, kind: 'update_task', taskId: task.id, base: task.updatedAt, at, body: { title } });
+  const results = applyOutbox(store, [
+    edit('op_aaaaaaaa', '2026-09-21T10:00:00.000Z', 'A'),
+    edit('op_bbbbbbbb', '2026-09-21T10:00:05.000Z', 'B'),
+  ]);
+  assert.deepEqual(results.map((r) => r.status), ['applied', 'applied']);
+  assert.equal(store.requireTask(task.id).title, 'B');
+  assert.equal(store.taskHistory(task.id).filter((e) => e.kind === 'task.sync_conflict').length, 0);
+});
+
+// Edits a device sends live carry the op id they would be replayed under (http/rest.ts).
+const edit = (store: Store, opId: string, taskId: string, patch: Parameters<Store['updateTask']>[1], deviceId = 'device-phone') =>
+  applyOnlineOnce(store, { opId, deviceId }, () => { const t = store.updateTask(taskId, patch, 'human'); return { task: t, value: t, set: Object.keys(patch) }; }, (id) => store.requireTask(id));
+
+test("an edit is not weighed against the device's own earlier live edit, only when it names it", () => {
+  for (const [after, status, priority] of [[['op_low00001'], 'applied', 'high'], [undefined, 'conflict', 'low']] as const) {
+    const { store, setNow } = storeAt('2026-09-21T08:00:00.000Z');
+    const task = store.createTask({ title: 'Overlapping saves' });
+    setNow('2026-09-21T10:00:03.000Z');
+    edit(store, 'op_low00001', task.id, { priority: 'low' });
+    // Made a second before Low arrived.
+    const [r] = applyOutbox(store, [op({ kind: 'update_task', taskId: task.id, base: task.updatedAt, at: '2026-09-21T10:00:02.000Z', body: { priority: 'high' }, after: after ? [...after] : undefined })]);
+    assert.equal(r.status, status);
+    assert.equal(store.requireTask(task.id).priority, priority);
+  }
+});
+
+test("naming an earlier edit that changed nothing does not hide another device's change", () => {
+  const { store, setNow } = storeAt('2026-09-21T08:00:00.000Z');
+  const task = store.createTask({ title: 'A no-op save' });
+  setNow('2026-09-21T10:00:02.500Z');
+  store.updateTask(task.id, { priority: 'low' }, 'human'); // the PC
+  setNow('2026-09-21T10:00:03.000Z');
+  edit(store, 'op_low00002', task.id, { priority: 'low' });
+  const [r] = applyOutbox(store, [op({ kind: 'update_task', taskId: task.id, base: task.updatedAt, at: '2026-09-21T10:00:02.000Z', body: { priority: 'high' }, after: ['op_low00002'] })]);
+  assert.equal(r.status, 'conflict');
+  assert.equal(store.requireTask(task.id).priority, 'low');
+  assert.equal(store.taskHistory(task.id).filter((e) => e.kind === 'task.sync_conflict').length, 1);
+});
+
+test('a live edit weighs the same for another device as it did before it had an identity', () => {
+  const { store, setNow } = storeAt('2026-09-21T08:00:00.000Z');
+  const task = store.createTask({ title: 'Two devices' });
+  setNow('2026-09-21T10:00:00.000Z');
+  edit(store, 'op_phone0001', task.id, { title: 'Phone, live' });
+  setNow('2026-09-21T12:00:00.000Z');
+  // The same instant: the live edit still wins the tie.
+  const [tie] = applyOutbox(store, [op({ opId: 'op_zzzzzzzz', deviceId: 'device-tablet', kind: 'update_task', taskId: task.id, base: task.updatedAt, at: '2026-09-21T10:00:00.000Z', body: { title: 'Tablet' } })]);
+  assert.equal(tie.status, 'conflict');
+  assert.equal(store.requireTask(task.id).title, 'Phone, live');
+});
+
+test('a task the device made is weighed against what changed since, when the edit has no version', () => {
+  const { store, setNow } = storeAt('2026-09-21T08:00:00.000Z');
+  const ident = { opId: 'op_create001', deviceId: 'device-phone' };
+  const task = applyOnlineOnce(store, ident, () => { const t = store.createTask({ title: 'Made here' }); return { task: t, value: t }; }, (id) => store.requireTask(id));
+  setNow('2026-09-21T10:00:00.000Z');
+  store.updateTask(task.id, { title: 'PC' }, 'human');
+  setNow('2026-09-21T12:00:00.000Z');
+  const older = op({ kind: 'update_task', taskId: task.id, at: '2026-09-21T09:00:00.000Z', body: { title: 'Phone' } });
+  assert.equal(applyOutbox(store, [older])[0].status, 'conflict');
+  assert.equal(store.requireTask(task.id).title, 'PC');
+  const newer = op({ kind: 'update_task', taskId: task.id, at: '2026-09-21T11:00:00.000Z', body: { title: 'Phone again' } });
+  applyOutbox(store, [newer]);
+  assert.equal(store.requireTask(task.id).title, 'Phone again');
+});
+
+test('a live edit that asked for the value already there still holds the field against an earlier edit', () => {
+  for (const deviceId of ['device-phone', 'device-tablet']) {
+    const { store, setNow } = storeAt('2026-09-21T08:00:00.000Z');
+    const task = store.createTask({ title: 'Back to none' });
+    setNow('2026-09-21T10:00:02.000Z');
+    edit(store, 'op_none00001', task.id, { priority: 'none', title: 'Renamed' });
+    const held = store.getAppliedOp('op_none00001')?.result;
+    assert.deepEqual([held?.live, held?.held], [true, ['priority']]);
+    setNow('2026-09-21T10:00:10.000Z');
+    const low = op({ deviceId, kind: 'update_task', taskId: task.id, base: task.updatedAt, at: '2026-09-21T10:00:01.000Z', body: { priority: 'low' } });
+    assert.equal(applyOutbox(store, [low])[0].status, 'conflict');
+    assert.equal(store.requireTask(task.id).priority, 'none');
+    // One made after it applies as usual.
+    applyOutbox(store, [op({ deviceId, kind: 'update_task', taskId: task.id, base: task.updatedAt, at: '2026-09-21T10:00:05.000Z', body: { priority: 'high' } })]);
+    assert.equal(store.requireTask(task.id).priority, 'high');
+  }
+});
+
+// The CLI is another process on the same file. It commits while the daemon waits for the write lock.
+test("a change the CLI commits just before an edit's transaction is not taken for the edit's own", () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cc-outbox-'));
+  const path = join(dir, 'polaris.db');
+  let now = '2026-09-21T08:00:00.000Z';
+  const daemon = openStore(path, { now: () => now });
+  const cli = openStore(path, { now: () => now });
+  try {
+    const gate = (before: () => void) => {
+      const real = daemon.db.transaction;
+      daemon.db.transaction = ((fn: () => unknown) => {
+        daemon.db.transaction = real;
+        before();
+        return real.call(daemon.db, fn);
+      }) as typeof real;
+    };
+    const run = (send: (taskId: string, base: string) => void) => {
+      now = '2026-09-21T08:00:00.000Z';
+      const task = daemon.createTask({ title: 'Two processes' });
+      now = '2026-09-21T10:00:03.000Z';
+      gate(() => { cli.completeTask(task.id); });
+      send(task.id, task.updatedAt);
+      now = '2026-09-21T12:00:00.000Z';
+      const [r] = applyOutbox(daemon, [op({ kind: 'update_task', taskId: task.id, base: task.updatedAt, at: '2026-09-21T10:00:02.000Z', body: { status: 'waiting' }, after: ['op_title0001'] })]);
+      assert.equal(r.status, 'conflict');
+      assert.equal(daemon.requireTask(task.id).status, 'done');
+    };
+    run((id) => { edit(daemon, 'op_title0001', id, { title: 'Live' }); });
+    const row = daemon.getAppliedOp('op_title0001')!;
+    assert.equal(row.lastEventId - row.firstEventId, 1);
+    run((id, base) => { applyOutbox(daemon, [op({ kind: 'update_task', taskId: id, base, at: '2026-09-21T10:00:01.000Z', body: { title: 'Replayed' } })]); });
+  } finally {
+    cli.db.close();
+    daemon.db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a live edit reads only the events it made, not the whole history of the task', () => {
+  const { store } = storeAt('2026-09-21T08:00:00.000Z');
+  const task = store.createTask({ title: 'Long history' });
+  for (let i = 0; i < 5; i++) store.updateTask(task.id, { notes: `Draft ${i}` }, 'human');
+  const read: number[] = [];
+  const real = store.taskHistory.bind(store);
+  store.taskHistory = (id, afterId) => {
+    const events = real(id, afterId);
+    read.push(events.length);
+    return events;
+  };
+  edit(store, 'op_short0001', task.id, { priority: 'low' });
+  assert.deepEqual(read, [1]);
+  assert.equal(real(task.id).length, 7);
 });

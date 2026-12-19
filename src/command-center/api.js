@@ -4,12 +4,36 @@
 
 import { cacheGet, cachePut } from './offlineCache'
 import { getOfflineState, markOffline, markOnline } from './offlineStatus'
-import { LOCAL_ORIGIN, connectionOrigin, deviceId, flushOutbox, newOpId, newTaskId, nextCachedPosition, queueOfflineWrite } from './outbox'
+import { LOCAL_ORIGIN, beginSend, captureBase, connectionOrigin, deviceId, endSend, flushOutbox, holdsTaskData, markArrived, newOpId, newTaskId, nextCachedPosition, pendingEdits, queueOfflineWrite, showPendingOver, unansweredEdits } from './outbox'
 import { noteServerTime } from './serverClock'
 import { isNativeApp } from './nativeApp'
 import { notifyTaskChanges } from './taskChanges'
+import { withTimeout } from './fetchTimeout'
 
 const DEV_SERVER_DEFAULT = 'http://127.0.0.1:8788'
+
+// How long a request waits for its answer (headers and body) before it counts as unreachable.
+// Generous for a phone on a slow link, short enough that a dead route does not hold a socket for
+// minutes.
+export const REQUEST_TIMEOUT_MS = 15000
+// For calls where the server itself does network or disk work before it answers: a sync job or a
+// GitHub call goes out to GitHub, a backup check or a change of backup encryption reads and
+// re-encrypts files, an import writes a whole batch, and running the rules walks every task. A
+// slow answer there is not a dead route.
+export const LONG_REQUEST_TIMEOUT_MS = 120000
+
+// The GETs now waiting for an answer, so abortReads can free their sockets. Writes are not here.
+const readsInFlight = new Set()
+
+/**
+ * Aborts every read in flight. Each one then follows the unreachable path: answered from the
+ * stored copy when there is one, an error when there is not. Called when the app suspects the
+ * route changed under it (reconnect.js), since a request on the old route may never fail by
+ * itself. Writes are left alone: they end at their own timeout.
+ */
+export function abortReads() {
+  for (const controller of [...readsInFlight]) controller.abort()
+}
 
 // Answers that must describe the server as it is right now, so they are never kept or replayed:
 // health is the connection test, events is the change detector, and update says whether a newer
@@ -22,6 +46,14 @@ const GATEWAY_STATUSES = new Set([502, 503, 504])
 
 const UNREACHABLE_MESSAGE = 'Could not reach the Command Center server. Check the URL and make sure it is running.'
 const OFFLINE_WRITE_MESSAGE = 'Offline. This change was not saved. Try again once the server is reachable.'
+// A write that got no answer by its deadline may have reached the server. These say so in plain
+// words and never suggest doing it again, since for a live-only write (no offline queue) that can
+// make a second copy.
+const TIMEOUT_MESSAGE = 'The server did not answer in time. This change may or may not have been saved. Check before doing it again.'
+const ANSWER_LOST_MESSAGE = 'The server saved this change, but its answer did not arrive. Do not repeat it.'
+// For a POST that changes nothing (`readOnly`, such as an import preview): a lost answer there is
+// safe to try again, so it must not claim the server saved anything.
+const NOTHING_CHANGED_MESSAGE = 'The server did not answer in time. Nothing was changed, so this can be tried again.'
 const LOCAL_MESSAGE = 'Not connected yet. Connect to a server to use this.'
 
 // What a device with no connection shows before it has a copy: an empty task list, which the
@@ -100,24 +132,88 @@ async function request(baseUrl, token, path, options = {}) {
   }
 }
 
-async function send(baseUrl, token, path, { method = 'GET', body, query, offline, replay = true, local = false } = {}) {
+// A queueable write takes a ticket when its request starts, so its place in the offline queue is
+// the order the requests started in (outbox.js beginSend). The ticket is handed back only after
+// sendOnce has settled, which is after any queueing has finished: a send that is queued behind
+// another has to be in the queue before the one in front of it counts as done.
+async function send(baseUrl, token, path, options = {}) {
+  const ticket = (options.method || 'GET') !== 'GET' && options.offline && !options.local
+    ? beginSend({ origin: connectionOrigin(baseUrl), taskId: options.offline.taskId, kind: options.offline.kind, opId: options.offline.opId, body: options.offline.body })
+    : null
+  try {
+    return await sendOnce(ticket, baseUrl, token, path, options)
+  } finally {
+    endSend(ticket)
+  }
+}
+
+async function sendOnce(ticket, baseUrl, token, path, { method = 'GET', body, query, offline, replay = true, local = false, timeoutMs = REQUEST_TIMEOUT_MS, readOnly = false } = {}) {
   const url = buildUrl(baseUrl, path, query)
   const trimmedBase = connectionOrigin(baseUrl)
   // A text search is typed a letter at a time: keeping each one would fill the copy with noise.
   const cacheable = method === 'GET' && !NEVER_CACHED.includes(path) && !query?.text
   if (local) return localRequest(path, { query, cacheable, offline })
+  const isWrite = method !== 'GET'
+  // A queued write must describe the edit as it was made, not as it stands when the deadline runs
+  // out: the time it started, and the task's version as the copy had it then (outbox.js
+  // captureBase). The read runs beside the request and never delays it.
+  const startedAt = Date.now()
+  const capture = isWrite && offline && offline.kind !== 'create_task' && offline.kind !== 'add_comment'
+    ? captureBase(trimmedBase, offline.taskId)
+    : null
+  const queueNow = async () => {
+    let base
+    if (capture) {
+      // A copy that does not answer must not hold the write: fall back to working it out at queue time.
+      let timer
+      base = await Promise.race([capture, new Promise((resolve) => { timer = setTimeout(resolve, 2000) })])
+      clearTimeout(timer)
+    }
+    return queueOfflineWrite(
+      { ...offline, baseUrl: trimmedBase, myTasksUrl: buildUrl(baseUrl, '/api/tasks', MY_TASKS_QUERY) },
+      startedAt,
+      { base, ticket },
+    )
+  }
+
   let response = null
+  let text = ''
+  // The response once its headers arrived, kept apart from the body: a status that came back says
+  // the server took the request, whatever happens to the rest of the answer.
+  let arrived = null
+  let bodyLost = false
+  let noAnswer = false
   try {
-    response = await fetch(url, {
-      method,
-      headers: {
-        'Content-Type': 'application/json',
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      },
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-    })
+    // The wait for the answer is bounded, and the body is read inside the same bound. A request
+    // that is not answered in time, or is aborted by abortReads, counts as unreachable. A write
+    // that timed out may still have reached the server: a queued one is sent again under its op
+    // id (or, for an edit, its original base and time), which makes the repeat harmless.
+    // Requests with `replay: false` (the connection test) are not tracked: a test of another
+    // server must not be cancelled by a reconnect check of this one.
+    ;[response, text] = await withTimeout(timeoutMs, async (signal) => {
+      const res = await fetch(url, {
+        method,
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+        signal,
+      })
+      // A fetch that ignores the signal and settles after the deadline was dealt with changes nothing.
+      if (!signal.aborted) arrived = res
+      return [res, await res.text()]
+    }, { track: method === 'GET' && replay ? readsInFlight : undefined })
   } catch (err) {
-    response = null
+    const got = arrived
+    if (got && isWrite && !GATEWAY_STATUSES.has(got.status)) {
+      // The server answered with a status and the body did not follow.
+      response = got
+      bodyLost = true
+    } else {
+      response = null
+      noAnswer = !got && err?.timedOut === true
+    }
   }
 
   if (!response || GATEWAY_STATUSES.has(response.status)) {
@@ -126,28 +222,79 @@ async function send(baseUrl, token, path, { method = 'GET', body, query, offline
       const cached = await cacheGet(url)
       if (cached) return fromCopy(path, query, cached.data)
     }
-    if (offline) {
-      return queueOfflineWrite({ ...offline, baseUrl: trimmedBase, myTasksUrl: buildUrl(baseUrl, '/api/tasks', MY_TASKS_QUERY) })
-    }
+    if (offline) return queueNow()
+    if (isWrite && noAnswer && readOnly) throw new ApiError(NOTHING_CHANGED_MESSAGE, 'timeout', 0)
+    if (isWrite && noAnswer) throw new ApiError(TIMEOUT_MESSAGE, 'timeout', 0)
     throw new ApiError(method === 'GET' ? UNREACHABLE_MESSAGE : OFFLINE_WRITE_MESSAGE, 'network_error', 0)
   }
   // The server is back. Send what was queued before anything reloads: a view that refetched
   // first would show the server's older state and the offline edits would flicker away.
   // A batch the server refused is not retried on every request. The banner offers Try again.
-  if (replay) {
-    const { offline: wasOffline, pending, lastSync } = getOfflineState()
-    if (wasOffline || (pending > 0 && !lastSync?.failed)) await flushOutbox(trimmedBase, token)
-  }
-  markOnline()
-
-  const text = await response.text()
+  // An edit the server took, whose answer did not finish arriving, is queued as it was made:
+  // replaying it is a no-op, and it loses to a newer edit as a recorded conflict. It goes into the
+  // queue here, in its own place and before anything waiting on this write is let go, so a write
+  // queued behind it is still sent after it. This send does not flush: the next request does, and
+  // a connection that has just dropped an answer is not asked to carry the queue as well.
+  const savedUnheard = bodyLost && response.ok && Boolean(offline)
+  const queuedUnheard = savedUnheard ? await queueNow() : undefined
+  // `text` was read above, inside the deadline.
   let data = null
-  if (text) {
+  if (text && !bodyLost) {
     try {
       data = JSON.parse(text)
     } catch {
       data = null
     }
+  }
+  // This write has its answer, so a flush must not wait for it (it may be the one flushing).
+  markArrived(ticket, { queued: savedUnheard, landed: response.ok && !savedUnheard })
+  let unsent = false
+  let waiting = []
+  const showsTasks = cacheable && response.ok && holdsTaskData(data)
+  if (replay && !savedUnheard) {
+    const { offline: wasOffline, pending, lastSync } = getOfflineState()
+    if (wasOffline || (pending > 0 && !lastSync?.failed)) {
+      if (showsTasks) waiting = await pendingEdits(trimmedBase)
+      await flushOutbox(trimmedBase, token)
+      // Edits that are still waiting to be sent (the route dropped again, or the flush was put
+      // off) and will be tried again. Ones the server refused are the owner's to deal with, and
+      // do not count here.
+      const after = getOfflineState()
+      unsent = after.pending > 0 && !after.lastSync?.failed
+    }
+  }
+  markOnline()
+  // This answer was read before the flush, so it is the server's state without those edits, and
+  // storing it as it is would wipe them from every view until they are sent (a task made offline,
+  // a new title). So they are shown over it, and only they: a save to another task that the server
+  // has taken shows at once. The edits are those waiting before the flush too, since the answer is
+  // from before any part of it was applied. Only for what the queue can have changed, which is
+  // tasks: anything else (the backup status, the projects) is the server's fresh answer as always.
+  if (unsent && showsTasks) {
+    const edits = new Map(waiting)
+    const copy = (await cacheGet(url))?.data ?? null
+    let shown = data
+    // An edit queued while this is being stored would be missing from it, so look again after.
+    for (let round = 0; round < 3; round += 1) {
+      const known = edits.size
+      for (const [key, op] of await pendingEdits(trimmedBase)) edits.set(key, op)
+      if (round > 0 && edits.size === known) break
+      shown = showPendingOver(data, copy, [...edits].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+      await cachePut(url, shown)
+    }
+    return fromCopy(path, query, shown)
+  }
+
+  if (bodyLost) {
+    // The server answered, and its answer did not finish arriving.
+    if (!response.ok) throw new ApiError(`Request failed (${response.status})`, 'unknown_error', response.status)
+    // Queued above. The queue is not a sign the server is away.
+    if (savedUnheard) return queuedUnheard
+    // A POST that changes nothing (a preview) has nothing to repeat by mistake.
+    if (readOnly) throw new ApiError(NOTHING_CHANGED_MESSAGE, 'timeout', 0)
+    // Nothing queues a live-only write, and the server did it: say so, so it is not done twice.
+    if (path.startsWith('/api/tasks') && !path.endsWith('/comments')) notifyTaskChanges()
+    throw new ApiError(ANSWER_LOST_MESSAGE, 'answer_lost', response.status)
   }
 
   if (!response.ok) {
@@ -196,6 +343,14 @@ async function localRequest(path, { query, cacheable, offline }) {
 
 export function createApiClient(baseUrl, token, { local = false } = {}) {
   const call = (path, opts) => request(baseUrl, token, path, { ...opts, local })
+  // An edit to a task that can be queued names itself on the first attempt, with the op id it would
+  // be replayed under, so the server knows the change it made as this device's (core/outbox.ts). In
+  // the query, not the body: a daemon from before this ignores it there, and refuses a body field.
+  const edit = (path, taskId, kind, method, body) => {
+    const ident = { opId: newOpId(), deviceId: deviceId() }
+    const after = unansweredEdits(baseUrl, taskId).join(',')
+    return call(path, { method, body, query: { ...ident, after }, offline: { kind, taskId, opId: ident.opId, body } })
+  }
 
   return {
     health: () => call('/api/health', { replay: false }),
@@ -233,9 +388,9 @@ export function createApiClient(baseUrl, token, { local = false } = {}) {
         throw err
       }
     },
-    updateTask: (id, payload) => call(`/api/tasks/${encodeURIComponent(id)}`, { method: 'PATCH', body: payload, offline: { kind: 'update_task', taskId: id, body: payload } }),
-    completeTask: (id) => call(`/api/tasks/${encodeURIComponent(id)}/complete`, { method: 'POST', offline: { kind: 'complete_task', taskId: id } }),
-    reopenTask: (id) => call(`/api/tasks/${encodeURIComponent(id)}/reopen`, { method: 'POST', offline: { kind: 'reopen_task', taskId: id } }),
+    updateTask: (id, payload) => edit(`/api/tasks/${encodeURIComponent(id)}`, id, 'update_task', 'PATCH', payload),
+    completeTask: (id) => edit(`/api/tasks/${encodeURIComponent(id)}/complete`, id, 'complete_task', 'POST'),
+    reopenTask: (id) => edit(`/api/tasks/${encodeURIComponent(id)}/reopen`, id, 'reopen_task', 'POST'),
     // A write the server makes only while the task's updatedAt is still `updatedAt` (409 otherwise).
     // Live only, never queued: by the time a queued one was sent the task could be anything.
     updateTaskIfUnchanged: (id, payload, updatedAt) => call(`/api/tasks/${encodeURIComponent(id)}`, { method: 'PATCH', body: { ...payload, ifUpdatedAt: updatedAt } }),
@@ -250,8 +405,8 @@ export function createApiClient(baseUrl, token, { local = false } = {}) {
     // Bulk import from pasted text or a file (POST /api/tasks/import). dryRun answers with the
     // parsed rows and any problems and creates nothing. Live only, with no `offline` kind: a
     // batch of new tasks is not something to replay against a server that may have moved on.
-    importTasks: (payload) => call('/api/tasks/import', { method: 'POST', body: payload }),
-    moveTask: (id, payload) => call(`/api/tasks/${encodeURIComponent(id)}/move`, { method: 'POST', body: payload, offline: { kind: 'move_task', taskId: id, body: payload } }),
+    importTasks: (payload) => call('/api/tasks/import', { method: 'POST', body: payload, timeoutMs: LONG_REQUEST_TIMEOUT_MS, readOnly: payload?.dryRun === true }),
+    moveTask: (id, payload) => edit(`/api/tasks/${encodeURIComponent(id)}/move`, id, 'move_task', 'POST', payload),
     addComment: (id, body) => {
       const ident = { opId: newOpId(), deviceId: deviceId() }
       return call(`/api/tasks/${encodeURIComponent(id)}/comments`, { method: 'POST', body: { body, ...ident }, offline: { kind: 'add_comment', taskId: id, opId: ident.opId, body: { body } } })
@@ -302,7 +457,7 @@ export function createApiClient(baseUrl, token, { local = false } = {}) {
     createRule: (payload) => call('/api/rules', { method: 'POST', body: payload }),
     updateRule: (id, payload) => call(`/api/rules/${encodeURIComponent(id)}`, { method: 'PATCH', body: payload }),
     deleteRule: (id) => call(`/api/rules/${encodeURIComponent(id)}`, { method: 'DELETE' }),
-    runRules: (payload) => call('/api/rules/run', { method: 'POST', body: payload }),
+    runRules: (payload) => call('/api/rules/run', { method: 'POST', body: payload, timeoutMs: LONG_REQUEST_TIMEOUT_MS, readOnly: payload?.dryRun === true }),
 
     getDigest: () => call('/api/digest'),
 
@@ -314,7 +469,8 @@ export function createApiClient(baseUrl, token, { local = false } = {}) {
     linkGoal: (id, target) => call(`/api/goals/${encodeURIComponent(id)}/links`, { method: 'POST', body: target }),
     unlinkGoal: (id, target) => call(`/api/goals/${encodeURIComponent(id)}/unlink`, { method: 'POST', body: target }),
     setGoalVision: (text) => call('/api/goal-vision', { method: 'PATCH', body: { text } }),
-    getEvents: async (after, limit) => {
+    // `timeoutMs` is for the reconnect probe (reconnect.js), which gives up sooner than a poll.
+    getEvents: async (after, limit, { timeoutMs } = {}) => {
       const query = {}
       if (after) query.after = after
       if (limit) query.limit = limit
@@ -324,20 +480,24 @@ export function createApiClient(baseUrl, token, { local = false } = {}) {
       const { offline, pending } = getOfflineState()
       const timed = !local && !offline && pending === 0
       const t0 = Date.now()
-      const data = await call('/api/events', { query: Object.keys(query).length ? query : undefined })
+      const data = await call('/api/events', { query: Object.keys(query).length ? query : undefined, ...(timeoutMs ? { timeoutMs } : {}) })
       if (timed && typeof data?.now === 'string') noteServerTime(connectionOrigin(baseUrl), data.now, t0, Date.now())
       return data
     },
 
     getSync: () => call('/api/sync'),
-    runSync: (job) => call(`/api/sync/${encodeURIComponent(job)}`, { method: 'POST' }),
+    // A sync job runs to the end before the server answers (a GitHub read can take a while).
+    runSync: (job) => call(`/api/sync/${encodeURIComponent(job)}`, { method: 'POST', timeoutMs: LONG_REQUEST_TIMEOUT_MS }),
 
     // Backup settings. None of these has an `offline` kind: a passphrase is never queued on a
     // device, and the server never sends one back.
     getBackup: () => call('/api/backup'),
-    setBackupEncryption: (passphrase, replace = false) => call('/api/backup/encryption', { method: 'POST', body: replace ? { passphrase, replace: true } : { passphrase } }),
-    disableBackupEncryption: () => call('/api/backup/encryption', { method: 'DELETE' }),
-    checkBackup: () => call('/api/backup/check', { method: 'POST' }),
+    // Changing encryption and checking a backup read and rewrite the backup files, and the key
+    // derivation is slow on purpose, so these answer late.
+    setBackupEncryption: (passphrase, replace = false) => call('/api/backup/encryption', { method: 'POST', body: replace ? { passphrase, replace: true } : { passphrase }, timeoutMs: LONG_REQUEST_TIMEOUT_MS }),
+    disableBackupEncryption: () => call('/api/backup/encryption', { method: 'DELETE', timeoutMs: LONG_REQUEST_TIMEOUT_MS }),
+    // A POST that only inspects the newest copy and writes nothing, so a lost answer is safe to ask again.
+    checkBackup: () => call('/api/backup/check', { method: 'POST', timeoutMs: LONG_REQUEST_TIMEOUT_MS, readOnly: true }),
 
     // The update icon (docs/update-proposal.md, section 4B). A request names the release version
     // the server reported and nothing else. None of these has an `offline` kind: a request is a
@@ -353,12 +513,14 @@ export function createApiClient(baseUrl, token, { local = false } = {}) {
     getAgentSettings: () => call('/api/settings/agent'),
     updateAgentSettings: (payload) => call('/api/settings/agent', { method: 'PATCH', body: payload }),
 
-    githubStatus: () => call('/api/github/status'),
-    githubAppManifest: () => call('/api/github/app/manifest', { method: 'POST', body: {} }),
-    githubLogin: () => call('/api/github/login', { method: 'POST', body: {} }),
-    githubLogout: () => call('/api/github/logout', { method: 'POST' }),
-    githubForgetApp: () => call('/api/github/app/forget', { method: 'POST' }),
-    githubRepos: () => call('/api/github/repos'),
+    // The GitHub routes call GitHub's own API before they answer (installations, every repo of
+    // each, a token refresh), so they get the long wait.
+    githubStatus: () => call('/api/github/status', { timeoutMs: LONG_REQUEST_TIMEOUT_MS }),
+    githubAppManifest: () => call('/api/github/app/manifest', { method: 'POST', body: {}, timeoutMs: LONG_REQUEST_TIMEOUT_MS }),
+    githubLogin: () => call('/api/github/login', { method: 'POST', body: {}, timeoutMs: LONG_REQUEST_TIMEOUT_MS }),
+    githubLogout: () => call('/api/github/logout', { method: 'POST', timeoutMs: LONG_REQUEST_TIMEOUT_MS }),
+    githubForgetApp: () => call('/api/github/app/forget', { method: 'POST', timeoutMs: LONG_REQUEST_TIMEOUT_MS }),
+    githubRepos: () => call('/api/github/repos', { timeoutMs: LONG_REQUEST_TIMEOUT_MS }),
     updateGithubRepo: (fullName, patch) => {
       const slash = String(fullName).indexOf('/')
       const owner = slash === -1 ? fullName : fullName.slice(0, slash)

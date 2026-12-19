@@ -1,7 +1,8 @@
 import { describe, test, expect, vi, afterEach, beforeEach } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import BackupSettings, { makePassphrase } from './BackupSettings'
-import { markOffline, resetOfflineStatus } from './offlineStatus'
+import { markOffline, markOnline, resetOfflineStatus } from './offlineStatus'
+import { reconnectNow } from './reconnect'
 
 const api = {
   getBackup: vi.fn(),
@@ -23,6 +24,7 @@ const ON = { ...OFF, encryption: true, plainCopies: 0, newest: { ...OFF.newest, 
 beforeEach(() => {
   for (const fn of Object.values(api)) fn.mockReset()
   connection.connected = true
+  connection.api = api
 })
 
 afterEach(() => {
@@ -297,5 +299,112 @@ describe('BackupSettings safeguards', () => {
     await waitFor(() => expect(submit.disabled).toBe(true))
     finishCheck({ checked: false, message: 'none' })
     await waitFor(() => expect(submit.disabled).toBe(false))
+  })
+})
+
+describe('BackupSettings after a refresh', () => {
+  const probe = { getEvents: async () => ({}) }
+
+  test('shows the server state after a pull to refresh and after the server comes back from offline, with no loading line', async () => {
+    api.getBackup.mockResolvedValue(OFF)
+    render(<BackupSettings />)
+    const card = await screen.findByRole('region', { name: 'Backups' })
+    await waitFor(() => expect(card.textContent).toContain('1 of 14'))
+
+    api.getBackup.mockResolvedValue({ ...OFF, copies: 5 })
+    await act(async () => { await reconnectNow(probe) })
+    await waitFor(() => expect(card.textContent).toContain('5 of 14'))
+    expect(card.textContent).not.toContain('Loading')
+
+    act(() => markOffline())
+    api.getBackup.mockResolvedValue({ ...OFF, copies: 9 })
+    act(() => markOnline())
+    await waitFor(() => expect(card.textContent).toContain('9 of 14'))
+  })
+
+  test('a passphrase being typed is kept when a refresh lands', async () => {
+    api.getBackup.mockResolvedValue(OFF)
+    render(<BackupSettings />)
+    fireEvent.click(await screen.findByRole('button', { name: /Turn on encryption/ }))
+    const form = screen.getByRole('form', { name: 'Turn on backup encryption' })
+    const made = within(form).getByLabelText('Your passphrase').value
+
+    api.getBackup.mockResolvedValue({ ...OFF, copies: 5 })
+    await act(async () => { await reconnectNow(probe) })
+    await waitFor(() => expect(api.getBackup).toHaveBeenCalledTimes(2))
+    expect(screen.getByRole('form', { name: 'Turn on backup encryption' })).toBeTruthy()
+    expect(within(screen.getByRole('form', { name: 'Turn on backup encryption' })).getByLabelText('Your passphrase').value).toBe(made)
+  })
+
+  test('a refresh that started before a change and answers after it does not put the old state back', async () => {
+    api.getBackup.mockResolvedValue(ON)
+    render(<BackupSettings />)
+    const card = await screen.findByRole('region', { name: 'Backups' })
+    await screen.findByRole('button', { name: 'Turn off encryption' })
+
+    let release
+    api.getBackup.mockReturnValueOnce(new Promise((resolve) => { release = resolve }))
+    await act(async () => { await reconnectNow(probe) })
+    expect(api.getBackup).toHaveBeenCalledTimes(2)
+
+    api.disableBackupEncryption.mockResolvedValue(OFF)
+    fireEvent.click(screen.getByRole('button', { name: 'Turn off encryption' }))
+    fireEvent.click(button('Make new backups readable?'))
+    await screen.findByText(/still need their passphrase/)
+    expect(card.textContent).toContain('backups are readable files')
+
+    // The old read lands now, with the state from before the change.
+    await act(async () => { release(ON) })
+    expect(card.textContent).toContain('backups are readable files')
+    expect(screen.queryByRole('button', { name: 'Turn off encryption' })).toBeNull()
+  })
+
+  test('a refresh held from the last server does not replace the new server\'s state after a switch', async () => {
+    api.getBackup.mockResolvedValue(ON)
+    const { rerender } = render(<BackupSettings />)
+    const card = await screen.findByRole('region', { name: 'Backups' })
+    await screen.findByRole('button', { name: 'Turn off encryption' })
+
+    let release
+    api.getBackup.mockReturnValueOnce(new Promise((resolve) => { release = resolve }))
+    await act(async () => { await reconnectNow(probe) })
+    expect(api.getBackup).toHaveBeenCalledTimes(2)
+
+    // The owner connects to another server, which has encryption off.
+    const second = { ...api, getBackup: vi.fn().mockResolvedValue(OFF) }
+    connection.api = second
+    rerender(<BackupSettings />)
+    await waitFor(() => expect(card.textContent).toContain('backups are readable files'))
+
+    // The first server's answer lands late, with its own state.
+    await act(async () => { release(ON) })
+    expect(card.textContent).toContain('backups are readable files')
+    expect(screen.queryByRole('button', { name: 'Turn off encryption' })).toBeNull()
+  })
+
+  test('a refresh held from the last server that fails shows no error after a switch', async () => {
+    api.getBackup.mockResolvedValue(ON)
+    const { rerender } = render(<BackupSettings />)
+    await screen.findByRole('button', { name: 'Turn off encryption' })
+
+    let fail
+    api.getBackup.mockReturnValueOnce(new Promise((resolve, reject) => { fail = reject }))
+    await act(async () => { await reconnectNow(probe) })
+
+    connection.api = { ...api, getBackup: vi.fn().mockResolvedValue(OFF) }
+    rerender(<BackupSettings />)
+    await waitFor(() => expect(screen.getByRole('region', { name: 'Backups' }).textContent).toContain('backups are readable files'))
+
+    await act(async () => { fail(new Error('old server is down')) })
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  test('a refresh does not read while something is being sent', async () => {
+    api.getBackup.mockResolvedValue(OFF)
+    api.checkBackup.mockReturnValue(new Promise(() => {}))
+    render(<BackupSettings />)
+    fireEvent.click(await screen.findByRole('button', { name: /Check newest backup/ }))
+    await act(async () => { await reconnectNow(probe) })
+    expect(api.getBackup).toHaveBeenCalledTimes(1)
   })
 })

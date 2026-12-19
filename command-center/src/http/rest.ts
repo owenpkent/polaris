@@ -4,8 +4,8 @@
 import { jobWarnings } from './warnings.ts';
 import type { App } from '../app.ts';
 import {
-  NotFoundError, POST_STATUSES, POST_TYPES, TASK_STATUSES, ValidationError, applyOnlineOnce, applyOutbox, DEFAULT_AGENT_NAME_KEY, defaultAgentName, normalizeAgentName, restoreFromHistory, restorePatch,
-  type Json, type MoveTarget, type OutboxOp, type PostStatus, type PostType, type Priority, type SourceType, type Store, type Task, type TaskFilter, type TaskPatch, type TaskStatus,
+  NotFoundError, POST_STATUSES, POST_TYPES, TASK_STATUSES, ValidationError, applyOnlineOnce, applyOutbox, commentIdForOp, editedFields, DEFAULT_AGENT_NAME_KEY, defaultAgentName, normalizeAgentName, restoreFromHistory, restorePatch,
+  type Json, type MoveTarget, type OnlineOpIdentity, type OutboxOp, type PostStatus, type PostType, type Priority, type SourceType, type Store, type Task, type TaskFilter, type TaskPatch, type TaskStatus,
 } from '../core/index.ts';
 import { buildDigest, builtinViews, previewOccurrences, runRules, runView, validateRuleDefinition } from '../automation/index.ts';
 import { ORDER_BY_VALUES, PRIORITY_VALUES, SOURCE_TYPE_VALUES, TASK_STATUS_VALUES, resolveProject, resolveSectionWrite } from '../mcp/shared.ts';
@@ -21,7 +21,7 @@ import { VERSION } from './version.ts';
 import {
   agentSettingsBodySchema, checklistCreateBodySchema, checklistPatchBodySchema, checklistStartBodySchema, commentBodySchema, dependencyBodySchema, goalCreateBodySchema, goalLinkBodySchema, goalPatchBodySchema,
   goalVisionBodySchema, inboxAcceptBodySchema, inboxRejectBodySchema,
-  moveTaskBodySchema, newTaskBodySchema, taskImportBodySchema, outboxBodySchema, parseBody, postBodySchema, projectCreateBodySchema, projectPatchBodySchema,
+  moveTaskBodySchema, newTaskBodySchema, onlineOpQuerySchema, taskImportBodySchema, outboxBodySchema, parseBody, postBodySchema, projectCreateBodySchema, projectPatchBodySchema,
   ruleCreateBodySchema, rulePatchBodySchema,
   postStatusBodySchema, restoreBodySchema, ruleRunBodySchema, saveAsChecklistBodySchema, taskPatchBodySchema, threadCreateBodySchema, threadForkBodySchema, threadPatchBodySchema,
 } from './schemas.ts';
@@ -131,6 +131,29 @@ function taskFilterFromQuery(store: Store, url: URL): TaskFilter {
   return filter;
 }
 
+/**
+ * The op id and device a dashboard puts on an edit (PATCH, complete, reopen, move). They come in the
+ * query, so a dashboard newer than its server is still answered: an unknown query field is ignored,
+ * and an unknown body field is refused.
+ */
+function editIdentity(url: URL): OnlineOpIdentity {
+  const q = url.searchParams;
+  return parseBody(onlineOpQuerySchema, {
+    opId: q.get('opId') ?? undefined, deviceId: q.get('deviceId') ?? undefined, after: q.get('after')?.split(',') || undefined,
+  });
+}
+
+// Custom fields are merged key by key, so one edit of them does not replace another.
+const fieldsIn = (patch: object, fieldOf = (key: string) => key): string[] =>
+  editedFields(Object.fromEntries(Object.entries(patch).map(([k, v]) => [fieldOf(k), v]))).filter((f) => f !== 'customFields');
+
+/** What is left of an edit once the fields a later one has already set are taken out (core/outbox.ts). */
+const without = <T extends object>(patch: T, replaced: ReadonlySet<string>, fieldOf = (key: string) => key): T =>
+  Object.fromEntries(Object.entries(patch).filter(([k]) => !replaced.has(fieldOf(k)))) as T;
+
+// A move names the project and the section by ref; the task has their ids.
+const movedField = (key: string): string => (key === 'project' || key === 'section' ? `${key}Id` : key);
+
 /** Turns a move body (project ref, section name or id) into the ids Store.moveTask takes. */
 function resolveMoveBody(store: Store, existing: Task, body: { project?: string | null; section?: string | null; parentId?: string | null; position?: number }): MoveTarget {
   const to: MoveTarget = {};
@@ -142,6 +165,10 @@ function resolveMoveBody(store: Store, existing: Task, body: { project?: string 
   if (body.section !== undefined) {
     if (body.section === null) {
       to.sectionId = null;
+    } else if (body.project === undefined && store.projectOfSection(body.section)) {
+      // The Board names a section by its id. That one is meant, with its project, even when the task
+      // has been given another project since: it is not the name of a section to make there.
+      to.sectionId = body.section;
     } else {
       if (!targetProjectId) throw new ValidationError('cannot move into a section without a project');
       to.sectionId = resolveSectionWrite(store, targetProjectId, body.section).id;
@@ -308,7 +335,11 @@ export function registerRestRoutes(router: Router, app: App, opts: HttpServerOpt
 
   router.add('PATCH', '/api/tasks/:id', (ctx) => {
     const { ifUpdatedAt, ...patch } = parseBody(taskPatchBodySchema, ctx.body);
-    const task = store.updateTask(ctx.params.id, patch, 'human', { ifUpdatedAt });
+    const task = applyOnlineOnce(store, editIdentity(ctx.url), (replaced) => {
+      const left = without(patch, replaced);
+      const value = store.updateTask(ctx.params.id, left, 'human', { ifUpdatedAt });
+      return { task: value, value, set: fieldsIn(left) };
+    }, () => store.requireTask(ctx.params.id), ctx.params.id);
     sendJson(ctx.res, 200, { task });
   });
 
@@ -320,7 +351,10 @@ export function registerRestRoutes(router: Router, app: App, opts: HttpServerOpt
   });
 
   router.add('POST', '/api/tasks/:id/complete', (ctx) => {
-    const { task, next } = store.completeTask(ctx.params.id, 'human');
+    const { task, next } = applyOnlineOnce(store, editIdentity(ctx.url), (replaced) => {
+      const value = replaced.has('status') ? { task: store.requireTask(ctx.params.id), next: null } : store.completeTask(ctx.params.id, 'human');
+      return { task: value.task, value, set: ['status'] };
+    }, () => ({ task: store.requireTask(ctx.params.id), next: null }), ctx.params.id);
     sendJson(ctx.res, 200, { task, next });
   });
 
@@ -350,23 +384,33 @@ export function registerRestRoutes(router: Router, app: App, opts: HttpServerOpt
   });
 
   router.add('POST', '/api/tasks/:id/reopen', (ctx) => {
-    const task = store.reopenTask(ctx.params.id, 'human');
+    const task = applyOnlineOnce(store, editIdentity(ctx.url), (replaced) => {
+      const value = replaced.has('status') ? store.requireTask(ctx.params.id) : store.reopenTask(ctx.params.id, 'human');
+      // Reopening leaves a task that is Waiting or In progress as it is, and then says nothing about
+      // its status that another device's edit would have to beat.
+      return { task: value, value, set: ['status'], unmet: value.status === 'open' ? [] : ['status'] };
+    }, () => store.requireTask(ctx.params.id), ctx.params.id);
     sendJson(ctx.res, 200, { task });
   });
 
   router.add('POST', '/api/tasks/:id/move', (ctx) => {
     const body = parseBody(moveTaskBodySchema, ctx.body);
-    const to = resolveMoveBody(store, store.requireTask(ctx.params.id), body);
-    const task = store.moveTask(ctx.params.id, to, 'human');
+    const task = applyOnlineOnce(store, editIdentity(ctx.url), (replaced) => {
+      const left = without(body, replaced, movedField);
+      const to = resolveMoveBody(store, store.requireTask(ctx.params.id), left);
+      const value = store.moveTask(ctx.params.id, to, 'human');
+      return { task: value, value, set: fieldsIn(left, movedField) };
+    }, () => store.requireTask(ctx.params.id), ctx.params.id);
     sendJson(ctx.res, 200, { task });
   });
 
   router.add('POST', '/api/tasks/:id/comments', (ctx) => {
     const body = parseBody(commentBodySchema, ctx.body);
     const task = store.requireTask(ctx.params.id);
-    const comment = applyOnlineOnce(store, body, () => ({ task, value: store.addComment(task.id, body.body, 'human') }), () => {
+    const comment = applyOnlineOnce(store, body, () => ({ task, value: store.addComment(task.id, body.body, 'human', 'human', { id: commentIdForOp(body.opId) }) }), () => {
       // The same comment sent twice: answer with the one already saved.
-      const saved = store.listComments(task.id).filter((c) => c.body === body.body).at(-1);
+      const all = store.listComments(task.id);
+      const saved = all.find((c) => c.id === commentIdForOp(body.opId)) ?? all.filter((c) => c.body === body.body).at(-1);
       if (!saved) throw new NotFoundError(`comment for op ${body.opId} not found`);
       return saved;
     });

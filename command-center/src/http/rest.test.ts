@@ -917,3 +917,286 @@ test('GET /api/tasks reads completedAfter and completedBefore as the bounds of w
     assert.deepEqual(ids(await api(base, 'GET', `/api/tasks?status=done&completedBefore=${past}`)), []);
   });
 });
+
+test('an edit whose answer was lost is not applied again by the replay, over a change made since', async (t) => {
+  const app = fakeApp();
+  t.after(() => app.close());
+  const task = app.store.createTask({ title: 'Edited once' }, 'human');
+  await withServer(app, {}, async (base) => {
+    const ident = { deviceId: 'device-rest-test' };
+    const q = (opId: string) => `?opId=${opId}&deviceId=${ident.deviceId}`;
+    const url = `/api/tasks/${task.id}`;
+    assert.equal((await api(base, 'PATCH', `${url}${q('edit_op_00000001')}`, { title: 'From the phone' })).json.task.title, 'From the phone');
+    assert.equal((await api(base, 'POST', `${url}/move${q('edit_op_00000002')}`, { position: 7 })).json.task.position, 7);
+    assert.equal((await api(base, 'POST', `${url}/complete${q('edit_op_00000003')}`)).json.task.status, 'done');
+    assert.equal((await api(base, 'POST', `${url}/reopen${q('edit_op_00000004')}`)).json.task.status, 'open');
+    app.store.updateTask(task.id, { title: 'From the PC' }, 'human');
+
+    const at = '2026-09-21T11:00:00.000Z';
+    const replay = await api(base, 'POST', '/api/outbox', {
+      ...ident,
+      ops: [
+        { opId: 'edit_op_00000001', kind: 'update_task', taskId: task.id, at, base: task.updatedAt, body: { title: 'From the phone' } },
+        { opId: 'edit_op_00000003', kind: 'complete_task', taskId: task.id, at, base: task.updatedAt, body: {}, after: ['edit_op_00000001', 'edit_op_00000002'] },
+      ],
+    });
+    assert.deepEqual(replay.json.results.map((r: { status: string }) => r.status), ['duplicate', 'duplicate']);
+    assert.ok(replay.json.results.every((r: object) => !('live' in r) && !('held' in r)));
+    assert.equal(app.store.requireTask(task.id).title, 'From the PC');
+    assert.equal(app.store.requireTask(task.id).status, 'open');
+
+    // The live request itself arriving after its replay changes nothing either.
+    const late = await api(base, 'PATCH', `${url}${q('edit_op_00000001')}`, { title: 'From the phone' });
+    assert.equal(late.json.task.title, 'From the PC');
+    // A refused edit leaves no op behind, an edit with no identity is an ordinary one, and a bad id is refused.
+    assert.equal((await api(base, 'PATCH', `${url}${q('edit_op_00000005')}`, { title: 5 })).status, 400);
+    assert.equal(app.store.getAppliedOp('edit_op_00000005'), null);
+    assert.equal((await api(base, 'PATCH', url, { title: 'Plain' })).json.task.title, 'Plain');
+    assert.equal((await api(base, 'PATCH', `${url}?opId=short`, { title: 'x' })).status, 400);
+  });
+});
+
+test('a live edit that names an earlier one in `after` stands when that one is replayed, whatever the times say', async (t) => {
+  const app = fakeApp();
+  t.after(() => app.close());
+  const task = app.store.createTask({ title: 'Reordered' }, 'human');
+  await withServer(app, {}, async (base) => {
+    const deviceId = 'device-rest-test';
+    const replayLow = async (opId: string, query: string) => {
+      const before = app.store.requireTask(task.id).updatedAt;
+      assert.equal((await api(base, 'PATCH', `/api/tasks/${task.id}?deviceId=${deviceId}&opId=${query}`, { priority: 'none' })).status, 200);
+      // Made first, and timed after it by a clock that is off.
+      const at = new Date(Date.now() + 60_000).toISOString();
+      return (await api(base, 'POST', '/api/outbox', { deviceId, ops: [{ opId, kind: 'update_task', taskId: task.id, at, base: before, body: { priority: 'low' }, after: [] }] })).json.results[0].status;
+    };
+    assert.equal(await replayLow('edit_op_low_0001', 'edit_op_none_001&after=edit_op_low_0001'), 'conflict');
+    assert.equal(app.store.requireTask(task.id).priority, 'none');
+    assert.equal((await api(base, 'PATCH', `/api/tasks/${task.id}?after=short`, { title: 'x' })).status, 400);
+  });
+});
+
+test('a live edit that arrives after a later one leaves the fields that one set alone', async (t) => {
+  const app = fakeApp();
+  t.after(() => app.close());
+  const { store } = app;
+  const a = store.createProject({ name: 'A' }, 'human');
+  const b = store.createProject({ name: 'B' }, 'human');
+  const inA = store.ensureSection(a.id, 'In A');
+  const task = store.createTask({ title: 'Overtaken', projectId: a.id }, 'human');
+  let n = 0;
+  await withServer(app, {}, async (base) => {
+    // Sends the later edit first, naming the earlier one, then the earlier one.
+    const reversed = async (earlier: [string, string, object?], later: [string, string, object?]) => {
+      const ids = [`edit_op_early_${++n}`, `edit_op_later_${n}`];
+      const send = async ([method, path, body]: [string, string, object?], query: string) => {
+        const r = await api(base, method, `/api/tasks/${task.id}${path}?deviceId=device-rest-test&${query}`, body);
+        assert.equal(r.status, 200, JSON.stringify(r.json));
+        return r.json;
+      };
+      await send(later, `opId=${ids[1]}&after=${ids[0]}`);
+      return await send(earlier, `opId=${ids[0]}`);
+    };
+    const now = () => store.requireTask(task.id);
+
+    await reversed(['PATCH', '', { priority: 'low', title: 'Renamed' }], ['PATCH', '', { priority: 'high' }]);
+    assert.deepEqual([now().priority, now().title], ['high', 'Renamed']);
+    // The later one changed nothing, and still stands.
+    await reversed(['PATCH', '', { priority: 'low' }], ['PATCH', '', { priority: 'high' }]);
+    assert.equal(now().priority, 'high');
+    assert.equal((await reversed(['POST', '/complete'], ['POST', '/reopen'])).task.status, 'open');
+    await reversed(['POST', '/move', { position: 3, section: inA.id }], ['POST', '/move', { position: 9 }]);
+    assert.deepEqual([now().position, now().sectionId], [9, inA.id]);
+    // A section goes with its project: one picked before the project changed must not bring it back.
+    await reversed(['POST', '/move', { section: inA.id }], ['PATCH', '', { projectId: b.id, sectionId: null }]);
+    assert.deepEqual([now().projectId, now().sectionId], [b.id, null]);
+    await reversed(['PATCH', '', { customFields: { one: 1 } }], ['PATCH', '', { customFields: { two: 2 } }]);
+    assert.deepEqual(now().customFields, { one: 1, two: 2 });
+    // Another device's edit is not this device's later one, whatever it names.
+    await api(base, 'PATCH', `/api/tasks/${task.id}?deviceId=device-other-one&opId=edit_op_other_01&after=edit_op_mine_001`, { priority: 'medium' });
+    await api(base, 'PATCH', `/api/tasks/${task.id}?deviceId=device-rest-test&opId=edit_op_mine_001`, { priority: 'low' });
+    assert.equal(now().priority, 'low');
+  });
+});
+
+test('a project change that arrives after a later choice of section does not split the two', async (t) => {
+  const app = fakeApp();
+  t.after(() => app.close());
+  const { store } = app;
+  const [a, b] = ['A', 'B'].map((name) => store.createProject({ name }, 'human'));
+  const b1 = store.ensureSection(b.id, 'B1');
+  await withServer(app, {}, async (base) => {
+    for (const how of ['delayed', 'replayed', 'from another device'] as const) {
+      const task = store.createTask({ title: how, projectId: b.id }, 'human');
+      const id = how.replaceAll(' ', '_');
+      const deviceId = 'device-rest-test';
+      const at = store.timestamp();
+      const body = { projectId: a.id, sectionId: null, priority: 'high' };
+      const moved = await api(base, 'POST', `/api/tasks/${task.id}/move?deviceId=${deviceId}&opId=move_op_${id}&after=patch_op_${id}`, { section: b1.id });
+      assert.equal(moved.status, 200);
+      if (how === 'delayed') {
+        assert.equal((await api(base, 'PATCH', `/api/tasks/${task.id}?deviceId=${deviceId}&opId=patch_op_${id}`, body)).status, 200);
+      } else {
+        const opId = how === 'replayed' ? `patch_op_${id}` : 'tablet_op_0001';
+        const ops = [{ opId, kind: 'update_task', taskId: task.id, at, base: task.updatedAt, body }];
+        const [r] = (await api(base, 'POST', '/api/outbox', { deviceId: how === 'replayed' ? deviceId : 'device-tablet-1', ops })).json.results;
+        assert.deepEqual([r.status, r.conflicts.map((c: { field: string }) => c.field)], ['conflict', ['projectId', 'sectionId']]);
+      }
+      const now = store.requireTask(task.id);
+      assert.deepEqual([now.projectId, now.sectionId, now.priority], [b.id, b1.id, 'high'], how);
+    }
+    // Project B, its section B1, then no section, arriving the other way round: a section that was
+    // itself replaced says nothing about the project.
+    const three = store.createTask({ title: 'Three', projectId: a.id }, 'human');
+    const path = `/api/tasks/${three.id}`;
+    await api(base, 'POST', `${path}/move?deviceId=device-rest-test&opId=three_op_03&after=three_op_01,three_op_02`, { section: null });
+    await api(base, 'POST', `${path}/move?deviceId=device-rest-test&opId=three_op_02&after=three_op_01`, { section: b1.id });
+    await api(base, 'PATCH', `${path}?deviceId=device-rest-test&opId=three_op_01`, { projectId: b.id, sectionId: null });
+    assert.deepEqual([store.requireTask(three.id).projectId, store.requireTask(three.id).sectionId], [b.id, null]);
+    // A newer project change wins the place whole, and only the section somebody chose is a conflict.
+    const task = store.createTask({ title: 'Newer', projectId: b.id }, 'human');
+    store.moveTask(task.id, { sectionId: b1.id }, 'human');
+    const ops = [{ opId: 'newer_op_0001', kind: 'update_task', taskId: task.id, at: store.timestamp(), base: task.updatedAt, body: { projectId: a.id, sectionId: null } }];
+    const [r] = (await api(base, 'POST', '/api/outbox', { deviceId: 'device-tablet-1', ops })).json.results;
+    assert.deepEqual(r.conflicts, [{ field: 'sectionId', kept: null, discarded: b1.id }]);
+    assert.deepEqual([store.requireTask(task.id).projectId, store.requireTask(task.id).sectionId], [a.id, null]);
+    // The Board's section, picked before the task was given another project elsewhere: the task goes
+    // there, and no section called after its id is made in the other project.
+    const back = await api(base, 'POST', `/api/tasks/${task.id}/move`, { section: b1.id });
+    assert.deepEqual([back.json.task.projectId, back.json.task.sectionId], [b.id, b1.id]);
+    assert.deepEqual(store.listSections(a.id), []);
+    // With no word on the section, a project change still leaves the old project's section behind.
+    store.updateTask(task.id, { projectId: b.id, sectionId: b1.id }, 'human');
+    await api(base, 'PATCH', `/api/tasks/${task.id}`, { projectId: a.id });
+    assert.equal(store.requireTask(task.id).sectionId, null);
+  });
+});
+
+test("a queued Board move weighs its section's project against another device's choice of project", async (t) => {
+  const app = fakeApp();
+  t.after(() => app.close());
+  const { store } = app;
+  const [a, b] = ['A', 'B'].map((name) => store.createProject({ name }, 'human'));
+  const [b1, b2] = ['B1', 'B2'].map((name) => store.ensureSection(b.id, name));
+  let n = 0;
+  await withServer(app, {}, async (base) => {
+    // The PC's edit carries an op id, or none (a dashboard from before they had one).
+    const replayed = async (pcFirst: boolean, query: string, pc: object) => {
+      const task = store.createTask({ title: 'Placed twice', projectId: b.id }, 'human');
+      const patch = () => api(base, 'PATCH', `/api/tasks/${task.id}${query && `${query}${++n}`}`, pc);
+      if (pcFirst) await patch();
+      const at = store.timestamp();
+      if (!pcFirst) await patch();
+      const ops = [{ opId: `board_op_${++n}`, kind: 'move_task', taskId: task.id, at, base: task.updatedAt, body: { section: b1.id }, after: [] }];
+      const [r] = (await api(base, 'POST', '/api/outbox', { deviceId: 'device-phone-01', ops })).json.results;
+      const now = store.requireTask(task.id);
+      const history = store.taskHistory(task.id).filter((e) => e.kind === 'task.sync_conflict').length;
+      assert.equal(history, r.conflicts.length);
+      return { r, place: [now.projectId, now.sectionId] };
+    };
+    const toA = { projectId: a.id, sectionId: null };
+    for (const query of ['', '?deviceId=device-pc-0001&opId=pc_op_000']) {
+      const newer = await replayed(true, query, toA);
+      assert.deepEqual(newer.place, [b.id, b1.id]);
+      assert.equal(newer.r.status, 'conflict');
+      assert.deepEqual(newer.r.conflicts.find((c: { field: string }) => c.field === 'projectId'), { field: 'projectId', kept: b.id, discarded: a.id });
+      const older = await replayed(false, query, toA);
+      assert.deepEqual(older.place, [a.id, null]);
+      assert.deepEqual(older.r.conflicts.find((c: { field: string }) => c.field === 'projectId'), { field: 'projectId', kept: a.id, discarded: b.id });
+      // Within the project there is no word about the project.
+      for (const pcFirst of [true, false]) {
+        const same = await replayed(pcFirst, query, { sectionId: b2.id });
+        assert.deepEqual(same.place, [b.id, pcFirst ? b1.id : b2.id]);
+        assert.deepEqual(same.r.conflicts.map((c: { field: string }) => c.field), ['sectionId']);
+      }
+      assert.deepEqual((await replayed(true, query, { priority: 'high' })).r.conflicts, []);
+    }
+  });
+});
+
+test('a queued move that loses in one part reports what the task kept, in every part', async (t) => {
+  const app = fakeApp();
+  t.after(() => app.close());
+  const { store } = app;
+  const [a, b] = ['A', 'B'].map((name) => store.createProject({ name }, 'human'));
+  const a1 = store.ensureSection(a.id, 'A1');
+  const b1 = store.ensureSection(b.id, 'B1');
+  await withServer(app, {}, async (base) => {
+    for (const query of ['', '?deviceId=device-pc-0001&opId=pc_op_']) {
+      const task = store.createTask({ title: 'Cleared since', projectId: b.id }, 'human');
+      let n = 0;
+      const pc = (path: string, method: string, body: object) => api(base, method, `/api/tasks/${task.id}${path}${query && `${query}000${++n}`}`, body);
+      await pc('', 'PATCH', { projectId: a.id, sectionId: null });
+      await pc('/move', 'POST', { section: a1.id });
+      const at = store.timestamp();
+      await pc('/move', 'POST', { section: null });
+      // The project on its own is newer than the PC's, the section is not, so the move is lost whole.
+      const ops = [{ opId: `board_op_${query.length}00`, kind: 'move_task', taskId: task.id, at, base: task.updatedAt, body: { section: b1.id, position: 99 }, after: [] }];
+      const [r] = (await api(base, 'POST', '/api/outbox', { deviceId: 'device-phone-01', ops })).json.results;
+      const now = store.requireTask(task.id);
+      assert.deepEqual([now.projectId, now.sectionId, now.position], [a.id, null, task.position]);
+      const byField = (x: { field: string }, y: { field: string }) => x.field.localeCompare(y.field);
+      const want = [
+        { field: 'position', kept: task.position, discarded: 99 },
+        { field: 'projectId', kept: a.id, discarded: b.id },
+        { field: 'sectionId', kept: null, discarded: b1.id },
+      ];
+      assert.deepEqual(r.conflicts.sort(byField), want);
+      const saved = store.taskHistory(task.id).filter((e) => e.kind === 'task.sync_conflict').map(({ payload: { field, kept, discarded } }) => ({ field: field as string, kept, discarded }));
+      assert.deepEqual(saved.sort(byField), want);
+    }
+  });
+});
+
+test('a queued project change takes the old section with it, and says so, when a newer edit had cleared that', async (t) => {
+  const app = fakeApp();
+  t.after(() => app.close());
+  const { store } = app;
+  const [a, b] = ['A', 'B'].map((name) => store.createProject({ name }, 'human'));
+  const a1 = store.ensureSection(a.id, 'A1');
+  const task = store.createTask({ title: 'Cleared, then set late', projectId: a.id, sectionId: a1.id }, 'human');
+  await withServer(app, {}, async (base) => {
+    const move = (query: string, section: string | null) => api(base, 'POST', `/api/tasks/${task.id}/move?${query}`, { section });
+    const at = store.timestamp();
+    await move('deviceId=device-tablet-1&opId=tablet_op_001', null);
+    // The phone's own earlier save, which took its time.
+    await move('deviceId=device-phone-01&opId=phone_op_0001', a1.id);
+    const ops = [{ opId: 'phone_op_0002', kind: 'update_task', taskId: task.id, at, base: task.updatedAt, body: { projectId: b.id, sectionId: null }, after: ['phone_op_0001'] }];
+    const [r] = (await api(base, 'POST', '/api/outbox', { deviceId: 'device-phone-01', ops })).json.results;
+    const now = store.requireTask(task.id);
+    assert.deepEqual([now.projectId, now.sectionId], [b.id, null]);
+    assert.deepEqual(r.conflicts, [{ field: 'sectionId', kept: null, discarded: a1.id }]);
+  });
+});
+
+test("a Reopen that leaves the status as it is does not hold it against another device's edit", async (t) => {
+  const app = fakeApp();
+  t.after(() => app.close());
+  await withServer(app, {}, async (base) => {
+    // Waiting: a stale panel still showed Done. Done: a real return to Open.
+    for (const [status, after, result, final] of [['waiting', 'waiting', 'applied', 'in_progress'], ['done', 'open', 'conflict', 'open']] as const) {
+      const task = app.store.updateTask(app.store.createTask({ title: `Was ${status}` }, 'human').id, { status }, 'human');
+      const queuedAt = app.store.timestamp();
+      const reopened = await api(base, 'POST', `/api/tasks/${task.id}/reopen?deviceId=device-phone-01&opId=edit_op_${status}_1`);
+      assert.equal(reopened.json.task.status, after);
+      const ops = [{ opId: `queued_op_${status}`, kind: 'update_task', taskId: task.id, at: queuedAt, base: task.updatedAt, body: { status: 'in_progress' } }];
+      const replay = await api(base, 'POST', '/api/outbox', { deviceId: 'device-tablet-1', ops });
+      assert.equal(replay.json.results[0].status, result);
+      assert.equal(app.store.requireTask(task.id).status, final);
+    }
+  });
+});
+
+test("a comment's id follows from its op id, live and replayed", async (t) => {
+  const app = fakeApp();
+  t.after(() => app.close());
+  const task = app.store.createTask({ title: 'Commented on' }, 'human');
+  await withServer(app, {}, async (base) => {
+    const deviceId = 'device-rest-test';
+    const live = await api(base, 'POST', `/api/tasks/${task.id}/comments`, { body: 'Same words', opId: 'op_aaaaaaaaaaaaaaaa', deviceId });
+    assert.equal(live.json.comment.id, 'c_aaaaaaaaaaaaaaaa');
+    await api(base, 'POST', '/api/outbox', { deviceId, ops: [{ opId: 'op_bbbbbbbbbbbbbbbb', kind: 'add_comment', taskId: task.id, at: '2026-09-21T11:00:00.000Z', base: task.updatedAt, body: { body: 'Same words' } }] });
+    assert.deepEqual(app.store.listComments(task.id).map((c) => c.id).sort(), ['c_aaaaaaaaaaaaaaaa', 'c_bbbbbbbbbbbbbbbb']);
+    const again = await api(base, 'POST', `/api/tasks/${task.id}/comments`, { body: 'Same words', opId: 'op_aaaaaaaaaaaaaaaa', deviceId });
+    assert.equal(again.json.comment.id, 'c_aaaaaaaaaaaaaaaa');
+  });
+});

@@ -31,7 +31,7 @@ test.describe('completing a task shows an undoable toast', { tag: ['@flow'] }, (
     await goals.click()
     await undo.hover()
 
-    const reopen = /\/api\/tasks\/[^/]+\/reopen$/
+    const reopen = /\/api\/tasks\/[^/]+\/reopen(\?|$)/
     await page.route(reopen, (route) => route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":{"message":"no"}}' }))
     await undo.click()
     await expect(page.getByRole('status').filter({ hasText: `Could not reopen ${title}` })).toBeVisible()

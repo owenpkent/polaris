@@ -2,6 +2,7 @@ import { describe, test, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { useEventRefresh } from './useEvents'
 import { markOffline, markOnline, resetOfflineStatus } from './offlineStatus'
+import { reconnectNow } from './reconnect'
 
 let connected = true
 const api = { getEvents: vi.fn() }
@@ -118,6 +119,33 @@ describe('useEventRefresh', () => {
 
     act(() => markOnline())
     expect(onChange).toHaveBeenCalledTimes(1)
+  })
+
+  test('refetches when the owner asks for a refresh and the server was reachable all along', async () => {
+    const onChange = vi.fn()
+    api.getEvents.mockResolvedValue({ headId: 1 })
+    renderHook(() => useEventRefresh(onChange, { intervalMs: 1000 }))
+    await flush()
+    expect(onChange).not.toHaveBeenCalled()
+
+    await act(async () => {
+      await reconnectNow(api)
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(onChange).toHaveBeenCalledTimes(1)
+  })
+
+  test('a refresh asked for after the view is gone does nothing', async () => {
+    const onChange = vi.fn()
+    api.getEvents.mockResolvedValue({ headId: 1 })
+    const { unmount } = renderHook(() => useEventRefresh(onChange, { intervalMs: 1000 }))
+    await flush()
+    unmount()
+    await act(async () => {
+      await reconnectNow(api)
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(onChange).not.toHaveBeenCalled()
   })
 
   test('does not treat an already-online mount as a change', async () => {

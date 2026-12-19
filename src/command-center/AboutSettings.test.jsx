@@ -2,6 +2,7 @@ import { describe, test, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import AboutSettings, { formatBuild } from './AboutSettings'
 import { markOffline, resetOfflineStatus } from './offlineStatus'
+import { reconnectNow } from './reconnect'
 import { noteServerTime, resetServerClock } from './serverClock'
 
 // A server that has not answered yet, so the first rows read the context's last health check.
@@ -206,5 +207,33 @@ describe('AboutSettings', () => {
 
   test('the real build carries the package version', () => {
     expect(formatBuild()).toMatch(/^v\d+\.\d+\.\d+/)
+  })
+})
+
+describe('AboutSettings after a refresh', () => {
+  test('asks the server for its version again after a pull to refresh', async () => {
+    const health = vi.fn().mockResolvedValueOnce({ version: '2.0.0' }).mockResolvedValueOnce({ version: '2.1.0' })
+    connection = { ...fresh(), api: { health } }
+    render(<AboutSettings />)
+    await waitFor(() => expect(health).toHaveBeenCalledTimes(1))
+    await act(async () => { await reconnectNow({ getEvents: async () => ({}) }) })
+    await waitFor(() => expect(row('Server')).toBe('v2.1.0'))
+  })
+
+  test('a refresh answer from the previous server does not replace the current server\'s version', async () => {
+    let release
+    const first = vi.fn().mockResolvedValueOnce({ version: '1.0.0' }).mockReturnValueOnce(new Promise((resolve) => { release = resolve }))
+    connection = { ...fresh(), health: null, api: { health: first } }
+    const { rerender } = render(<AboutSettings />)
+    await waitFor(() => expect(row('Server')).toBe('v1.0.0'))
+    await act(async () => { await reconnectNow({ getEvents: async () => ({}) }) })
+    await waitFor(() => expect(first).toHaveBeenCalledTimes(2))
+
+    connection = { ...fresh(), health: null, api: { health: vi.fn().mockResolvedValue({ version: '2.0.0' }) } }
+    rerender(<AboutSettings />)
+    await waitFor(() => expect(row('Server')).toBe('v2.0.0'))
+
+    await act(async () => { release({ version: '1.1.0' }) })
+    expect(row('Server')).toBe('v2.0.0')
   })
 })
