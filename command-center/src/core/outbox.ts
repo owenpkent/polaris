@@ -196,10 +196,12 @@ interface Merged {
  * The wanted values with the other half of a place filled in, so that it is weighed, and what it
  * replaces is reported, like any other field: picking a section asks for its project too, and a
  * project that does not have the task's section asks for none. The store would do the same, unsaid.
+ * The project comes first: what happens to the section depends on it (mergeFields).
  */
 function wholePlace(store: Store, task: Task, wanted: Record<string, Json>): Record<string, Json> {
   const { projectId, sectionId } = wanted;
-  if (sectionId && projectId === undefined) return { ...wanted, projectId: store.projectOfSection(sectionId as string) ?? task.projectId };
+  if (projectId !== undefined) wanted = { projectId, ...wanted };
+  if (sectionId && projectId === undefined) return { projectId: store.projectOfSection(sectionId as string) ?? task.projectId, ...wanted };
   if (projectId !== undefined && sectionId === undefined && task.sectionId && store.projectOfSection(task.sectionId) !== projectId) return { ...wanted, sectionId: null };
   return wanted;
 }
@@ -211,7 +213,7 @@ function mergeFields(store: Store, task: Task, op: OutboxOp, editedAt: string, w
   const apply: Record<string, Json> = {};
   const conflicts: OutboxConflict[] = [];
   const held: string[] = [];
-  for (const [field, value] of Object.entries(wholePlace(store, task, wanted))) {
+  for (const [field, value] of Object.entries(wanted)) {
     const current = (task as unknown as Record<string, Json>)[field] ?? null;
     const theirs = stamps.get(field);
     if (current === value) {
@@ -219,7 +221,9 @@ function mergeFields(store: Store, task: Task, op: OutboxOp, editedAt: string, w
       continue;
     }
     if (!theirs) { apply[field] = value; continue; }
-    if (isNewer(mine, theirs)) {
+    // The section the task has cannot stay once it is given another project, however new it is.
+    const mustGo = field === 'sectionId' && apply.projectId !== undefined && current !== null && store.projectOfSection(current as string) !== apply.projectId;
+    if (mustGo || isNewer(mine, theirs)) {
       apply[field] = value;
       if (changed.has(field)) conflicts.push({ field, kept: value, discarded: current });
     } else {
@@ -272,12 +276,17 @@ function applyOne(store: Store, op: OutboxOp, editedAt: string, opts: ApplyOutbo
 
   if (op.kind === 'move_task') {
     const to = opts.resolveMove ? opts.resolveMove(task, op.body) : (op.body as MoveTarget);
-    const wanted: Record<string, Json> = {};
-    for (const f of ['projectId', 'sectionId', 'parentId', 'position'] as const) if (to[f] !== undefined) wanted[f] = to[f] ?? null;
+    const asked: Record<string, Json> = {};
+    for (const f of ['projectId', 'sectionId', 'parentId', 'position'] as const) if (to[f] !== undefined) asked[f] = to[f] ?? null;
+    const wanted = wholePlace(store, task, asked);
     const { apply, conflicts, held } = mergeFields(store, task, op, editedAt, wanted);
-    // A move is one decision: if any part of it lost to a newer move, none of it applies.
-    const lost = conflicts.some((c) => !(c.field in apply));
-    if (lost) return { task, conflicts, held: [] };
+    // A move is one decision: if any part of it lost to a newer move, none of it applies. Then all
+    // of it is what was discarded, the parts that would have won on their own included.
+    if (conflicts.some((c) => !(c.field in apply))) {
+      const current = task as unknown as Record<string, Json>;
+      const lost = Object.keys(wanted).filter((f) => (current[f] ?? null) !== wanted[f]);
+      return { task, conflicts: lost.map((field) => ({ field, kept: current[field] ?? null, discarded: wanted[field] })), held: [] };
+    }
     if (!Object.keys(apply).length) return { task, conflicts, held };
     return { task: store.moveTask(task.id, apply as MoveTarget, 'human'), conflicts, held };
   }
@@ -294,6 +303,7 @@ function applyOne(store: Store, op: OutboxOp, editedAt: string, opts: ApplyOutbo
       throw new ValidationError(`status cannot be set to '${String(wanted.status)}' offline`);
     }
   }
+  wanted = wholePlace(store, task, wanted);
   const { apply, conflicts, held } = mergeFields(store, task, op, editedAt, wanted);
   if (!Object.keys(apply).length) return { task, conflicts, held };
   // A completion made offline counts its next occurrence from the day the device completed it

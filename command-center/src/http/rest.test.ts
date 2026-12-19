@@ -1113,6 +1113,61 @@ test("a queued Board move weighs its section's project against another device's 
   });
 });
 
+test('a queued move that loses in one part reports what the task kept, in every part', async (t) => {
+  const app = fakeApp();
+  t.after(() => app.close());
+  const { store } = app;
+  const [a, b] = ['A', 'B'].map((name) => store.createProject({ name }, 'human'));
+  const a1 = store.ensureSection(a.id, 'A1');
+  const b1 = store.ensureSection(b.id, 'B1');
+  await withServer(app, {}, async (base) => {
+    for (const query of ['', '?deviceId=device-pc-0001&opId=pc_op_']) {
+      const task = store.createTask({ title: 'Cleared since', projectId: b.id }, 'human');
+      let n = 0;
+      const pc = (path: string, method: string, body: object) => api(base, method, `/api/tasks/${task.id}${path}${query && `${query}000${++n}`}`, body);
+      await pc('', 'PATCH', { projectId: a.id, sectionId: null });
+      await pc('/move', 'POST', { section: a1.id });
+      const at = store.timestamp();
+      await pc('/move', 'POST', { section: null });
+      // The project on its own is newer than the PC's, the section is not, so the move is lost whole.
+      const ops = [{ opId: `board_op_${query.length}00`, kind: 'move_task', taskId: task.id, at, base: task.updatedAt, body: { section: b1.id, position: 99 }, after: [] }];
+      const [r] = (await api(base, 'POST', '/api/outbox', { deviceId: 'device-phone-01', ops })).json.results;
+      const now = store.requireTask(task.id);
+      assert.deepEqual([now.projectId, now.sectionId, now.position], [a.id, null, task.position]);
+      const byField = (x: { field: string }, y: { field: string }) => x.field.localeCompare(y.field);
+      const want = [
+        { field: 'position', kept: task.position, discarded: 99 },
+        { field: 'projectId', kept: a.id, discarded: b.id },
+        { field: 'sectionId', kept: null, discarded: b1.id },
+      ];
+      assert.deepEqual(r.conflicts.sort(byField), want);
+      const saved = store.taskHistory(task.id).filter((e) => e.kind === 'task.sync_conflict').map(({ payload: { field, kept, discarded } }) => ({ field: field as string, kept, discarded }));
+      assert.deepEqual(saved.sort(byField), want);
+    }
+  });
+});
+
+test('a queued project change takes the old section with it, and says so, when a newer edit had cleared that', async (t) => {
+  const app = fakeApp();
+  t.after(() => app.close());
+  const { store } = app;
+  const [a, b] = ['A', 'B'].map((name) => store.createProject({ name }, 'human'));
+  const a1 = store.ensureSection(a.id, 'A1');
+  const task = store.createTask({ title: 'Cleared, then set late', projectId: a.id, sectionId: a1.id }, 'human');
+  await withServer(app, {}, async (base) => {
+    const move = (query: string, section: string | null) => api(base, 'POST', `/api/tasks/${task.id}/move?${query}`, { section });
+    const at = store.timestamp();
+    await move('deviceId=device-tablet-1&opId=tablet_op_001', null);
+    // The phone's own earlier save, which took its time.
+    await move('deviceId=device-phone-01&opId=phone_op_0001', a1.id);
+    const ops = [{ opId: 'phone_op_0002', kind: 'update_task', taskId: task.id, at, base: task.updatedAt, body: { projectId: b.id, sectionId: null }, after: ['phone_op_0001'] }];
+    const [r] = (await api(base, 'POST', '/api/outbox', { deviceId: 'device-phone-01', ops })).json.results;
+    const now = store.requireTask(task.id);
+    assert.deepEqual([now.projectId, now.sectionId], [b.id, null]);
+    assert.deepEqual(r.conflicts, [{ field: 'sectionId', kept: null, discarded: a1.id }]);
+  });
+});
+
 test("a Reopen that leaves the status as it is does not hold it against another device's edit", async (t) => {
   const app = fakeApp();
   t.after(() => app.close());

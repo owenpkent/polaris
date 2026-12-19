@@ -44,7 +44,7 @@ test('the stored section belongs to the stored project after every delivery', as
       const by: Record<'projectId' | 'sectionId', string | null> = { projectId: null, sectionId: null };
       for (const { e, i } of order) {
         const before = store.requireTask(task.id);
-        let conflicts: { field: string; discarded: unknown }[] | null = null;
+        let conflicts: { field: string; kept: unknown; discarded: unknown }[] | null = null;
         const after = made.slice(0, i).filter((x) => x.device === e.device).map((x) => x.opId);
         if (e.replayed) {
           const op = { opId: e.opId, kind: e.patch ? 'update_task' : 'move_task', taskId: task.id, at: e.at, base: task.updatedAt, body: e.patch ?? e.move, after };
@@ -62,6 +62,7 @@ test('the stored section belongs to the stored project after every delivery', as
           if (conflicts && by[f] && by[f] !== e.device) assert.ok(conflicts.some((c) => c.field === f && c.discarded === before[f]), `${f} replaced unsaid by ${e.opId}`);
           by[f] = e.device;
         }
+        for (const c of conflicts ?? []) assert.equal(c.kept, now[c.field as 'projectId'], `${c.field} reported by ${e.opId} is not what was kept`);
         if (conflicts && e.patch && now.projectId !== e.patch.projectId) assert.ok(conflicts.some((c) => c.field === 'projectId'), `project of ${e.opId} lost unsaid`);
         if (conflicts && e.what === 'section' && now.sectionId !== e.move?.section) assert.ok(conflicts.some((c) => c.field === 'sectionId'), `section of ${e.opId} lost unsaid`);
         if (now.sectionId) assert.equal(owner.get(now.sectionId), now.projectId, `after ${e.opId}`);
