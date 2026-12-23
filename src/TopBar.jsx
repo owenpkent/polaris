@@ -52,9 +52,8 @@ export default function TopBar({
         background: 'var(--bg2)',
         borderBottom: '1px solid var(--bd-surface)',
         boxShadow: 'var(--shadow-bar)',
-        position: 'sticky',
-        top: 0,
-        zIndex: 50,
+        // position, top, and z-index are in .topbar (src/index.css), which lets the keyboard-open
+        // rule there stop the bar sticking.
         display: 'flex',
         alignItems: 'center',
       }}

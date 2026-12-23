@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { useConnection } from './ConnectionContext'
 import { getOfflineState, subscribeOffline } from './offlineStatus'
+import { subscribeRefresh } from './reconnect'
 
 // Polls /api/events every `intervalMs` while the owning tab is mounted (that
 // only happens while it is the active, visible tab, since App.jsx unmounts
@@ -86,12 +87,21 @@ export function useEventRefresh(onChange, { enabled = true, intervalMs = 10000 }
       wasOffline = offline
     })
 
+    // The owner asked for fresh data (the Android app's pull to refresh, reconnect.js) and the
+    // server was reachable all along, so no offline-to-online change will announce itself.
+    const unsubscribeRefresh = subscribeRefresh(() => {
+      if (cancelled) return
+      restart()
+      onChangeRef.current?.()
+    })
+
     return () => {
       cancelled = true
       generation += 1
       clearTimeout(timer)
       document.removeEventListener('visibilitychange', handleVisibility)
       unsubscribeOffline()
+      unsubscribeRefresh()
     }
   }, [connected, enabled, api, intervalMs])
 }

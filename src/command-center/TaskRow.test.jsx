@@ -567,6 +567,28 @@ describe('TaskTree Add subtask row', () => {
     expect(addButton()).toBeTruthy()
   })
 
+  test('a press beside the box keeps it in use, so going elsewhere next still adds the name, once', async () => {
+    const { onAddSubtask, parent } = renderTree()
+    expand()
+    fireEvent.click(addButton())
+    const box = () => screen.getByRole('textbox', { name: 'New subtask of Plan the trip' })
+    fireEvent.change(box(), { target: { value: 'Pack the bags' } })
+    const row = box().closest('.add-subtask-row')
+    // A browser moves focus on mousedown unless it is prevented.
+    fireEvent.pointerDown(row)
+    expect(fireEvent.mouseDown(row)).toBe(false)
+    fireEvent.pointerUp(row)
+    fireEvent.click(row)
+    expect(document.activeElement).toBe(box())
+    expect(fireEvent.mouseDown(box())).toBe(true)
+
+    fireEvent.pointerDown(document.body)
+    act(() => box().blur())
+    fireEvent.pointerUp(document.body)
+    await waitFor(() => expect(onAddSubtask).toHaveBeenCalledWith(parent, 'Pack the bags'))
+    expect(onAddSubtask).toHaveBeenCalledTimes(1)
+  })
+
   test('a failed create shows why and keeps the typed title', async () => {
     renderTree({ onAddSubtask: vi.fn().mockRejectedValue(new Error('Server said no')) })
     expand()
@@ -576,6 +598,91 @@ describe('TaskTree Add subtask row', () => {
     fireEvent.keyDown(box, { key: 'Enter' })
     await screen.findByText('Server said no')
     expect(box.value).toBe('Pack the bags')
+  })
+
+  test('why a create failed can be selected, and a click elsewhere after that still adds the name, once', async () => {
+    const onAddSubtask = vi.fn().mockRejectedValueOnce(new Error('Server said no')).mockResolvedValue(undefined)
+    const { parent } = renderTree({ onAddSubtask })
+    expand()
+    fireEvent.click(addButton())
+    const box = screen.getByRole('textbox', { name: 'New subtask of Plan the trip' })
+    fireEvent.change(box, { target: { value: 'Pack the bags' } })
+    fireEvent.keyDown(box, { key: 'Enter' })
+    const why = await screen.findByText('Server said no')
+    // The press is the browser's to select with, and focus goes to the words.
+    fireEvent.pointerDown(why)
+    expect(fireEvent.mouseDown(why)).toBe(true)
+    act(() => why.focus())
+    fireEvent.pointerUp(why)
+    fireEvent.click(why)
+    expect(document.activeElement).toBe(why)
+    expect(onAddSubtask).toHaveBeenCalledTimes(1)
+
+    fireEvent.pointerDown(document.body)
+    act(() => why.blur())
+    fireEvent.pointerUp(document.body)
+    await waitFor(() => expect(onAddSubtask).toHaveBeenCalledTimes(2))
+    expect(onAddSubtask).toHaveBeenLastCalledWith(parent, 'Pack the bags')
+  })
+
+  test('Enter with why a create failed selected tries again from the box, which keeps focus', async () => {
+    const saves = []
+    const onAddSubtask = vi.fn(() => new Promise((resolve, reject) => { saves.push({ resolve, reject }) }))
+    renderTree({ onAddSubtask })
+    expand()
+    fireEvent.click(addButton())
+    const box = screen.getByRole('textbox', { name: 'New subtask of Plan the trip' })
+    const failAndSelect = async () => {
+      await act(async () => { saves.at(-1).reject(new Error('Server said no')) })
+      const why = screen.getByText('Server said no')
+      act(() => why.focus())
+      return why
+    }
+    fireEvent.change(box, { target: { value: 'Pack the bags' } })
+    fireEvent.keyDown(box, { key: 'Enter' })
+    fireEvent.keyDown(await failAndSelect(), { key: 'Enter' })
+    expect(onAddSubtask).toHaveBeenCalledTimes(2)
+    expect(document.activeElement).toBe(box)
+    fireEvent.keyDown(await failAndSelect(), { key: 'Enter' })
+    expect(document.activeElement).toBe(box)
+
+    // Added: the box is empty and ready for the next one.
+    await act(async () => { saves.at(-1).resolve() })
+    expect(document.activeElement).toBe(box)
+    expect(box.value).toBe('')
+
+    // Failed again: Esc still discards the name.
+    fireEvent.change(box, { target: { value: 'Book the hotel' } })
+    fireEvent.keyDown(box, { key: 'Enter' })
+    fireEvent.keyDown(await failAndSelect(), { key: 'Enter' })
+    await act(async () => { saves.at(-1).reject(new Error('Server said no')) })
+    expect(document.activeElement).toBe(box)
+    fireEvent.keyDown(document.activeElement, { key: 'Escape' })
+    expect(screen.queryByRole('textbox', { name: 'New subtask of Plan the trip' })).toBeNull()
+    expect(document.activeElement).toBe(addButton())
+  })
+
+  test('Esc with why a create failed selected discards the name, and no later click adds it', async () => {
+    const onAddSubtask = vi.fn().mockRejectedValue(new Error('Server said no'))
+    renderTree({ onAddSubtask })
+    expand()
+    fireEvent.click(addButton())
+    const box = screen.getByRole('textbox', { name: 'New subtask of Plan the trip' })
+    fireEvent.change(box, { target: { value: 'Pack the bags' } })
+    fireEvent.keyDown(box, { key: 'Enter' })
+    const why = await screen.findByText('Server said no')
+    act(() => why.focus())
+    fireEvent.keyDown(why, { key: 'Escape' })
+    expect(screen.queryByRole('textbox', { name: 'New subtask of Plan the trip' })).toBeNull()
+    expect(screen.queryByText('Server said no')).toBeNull()
+    expect(document.activeElement).toBe(addButton())
+
+    fireEvent.pointerDown(document.body)
+    act(() => addButton().blur())
+    fireEvent.pointerUp(document.body)
+    fireEvent.click(document.body)
+    await act(async () => {})
+    expect(onAddSubtask).toHaveBeenCalledTimes(1)
   })
 
   test('leaving it empty closes it', () => {

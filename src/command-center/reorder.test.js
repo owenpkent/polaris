@@ -1,6 +1,6 @@
 import { describe, test, expect } from 'vitest'
-import { dropIndexAt, dropTargetAt, planInsert, planReorder, positionAfter, positionBetween, stepSlot, tieRun } from './reorder'
-import { dropMarkClass } from './useReorderDrag'
+import { dropTargetAt, planInsert, planReorder, positionAfter, positionBetween, stepSlot, tieRun } from './reorder'
+import { heldClass } from './useReorderDrag'
 
 const task = (id, position) => ({ id, position, title: id })
 const TASKS = [task('a', 1), task('b', 2), task('c', 3), task('d', 4)]
@@ -11,17 +11,6 @@ describe('positionBetween', () => {
     expect(positionBetween(undefined, 2)).toBe(1)
     expect(positionBetween(3, undefined)).toBe(4)
     expect(positionBetween(undefined, undefined)).toBe(0)
-  })
-})
-
-describe('dropIndexAt', () => {
-  const rects = [{ top: 0, height: 44 }, { top: 44, height: 44 }, { top: 88, height: 44 }]
-  test('the upper half of a row drops before it, the lower half after it', () => {
-    expect(dropIndexAt(rects, 10)).toBe(0)
-    expect(dropIndexAt(rects, 30)).toBe(1)
-    expect(dropIndexAt(rects, 60)).toBe(1)
-    expect(dropIndexAt(rects, 120)).toBe(3)
-    expect(dropIndexAt([], 50)).toBe(0)
   })
 })
 
@@ -88,52 +77,61 @@ describe('planReorder', () => {
   })
 })
 
-describe('dropMarkClass', () => {
-  test('marks the held row and the slot under the pointer, but not the slots around the held row', () => {
-    expect(dropMarkClass(null, 'g', 0, 4)).toBe('')
-    const drag = { id: 'b', index: 1, group: 'g', target: 'g', slot: 3 }
-    expect(dropMarkClass(drag, 'g', 1, 4)).toBe(' is-dragging')
-    expect(dropMarkClass(drag, 'g', 3, 4)).toBe(' is-drop-before')
-    expect(dropMarkClass(drag, 'g', 0, 4)).toBe('')
-    expect(dropMarkClass({ ...drag, slot: 4 }, 'g', 3, 4)).toBe(' is-drop-after')
-    expect(dropMarkClass({ ...drag, slot: 1 }, 'g', 0, 4)).toBe('')
-    expect(dropMarkClass({ ...drag, slot: 2 }, 'g', 2, 4)).toBe('')
-  })
-
-  test('marks the slot in the group the pointer is over, and nothing in the others', () => {
-    const drag = { id: 'b', index: 1, group: 'g', target: 'h', slot: 0 }
-    expect(dropMarkClass(drag, 'g', 1, 4)).toBe(' is-dragging')
-    expect(dropMarkClass(drag, 'g', 0, 4)).toBe('')
-    expect(dropMarkClass(drag, 'h', 0, 2)).toBe(' is-drop-before')
-    expect(dropMarkClass({ ...drag, slot: 2 }, 'h', 1, 2)).toBe(' is-drop-after')
-    // The slots beside the held row's own index mean nothing in another group.
-    expect(dropMarkClass({ ...drag, slot: 1 }, 'h', 1, 3)).toBe(' is-drop-before')
+describe('heldClass', () => {
+  test('marks the held row in the group it came from, and nothing else', () => {
+    expect(heldClass(null, 'g', 'b')).toBe('')
+    const drag = { id: 'b', group: 'g', target: 'h', whole: false }
+    expect(heldClass(drag, 'g', 'b')).toBe(' is-dragging')
+    expect(heldClass(drag, 'g', 'a')).toBe('')
+    expect(heldClass(drag, 'h', 'b')).toBe('')
   })
 })
 
 describe('dropTargetAt', () => {
-  const row = (top) => ({ top, height: 40 })
-  const layout = [
-    { id: 'today', bottom: 140, headerBottom: 40, rows: [row(40), row(80)] },
-    { id: 'tomorrow', bottom: 220, headerBottom: 180, rows: [row(180)] },
-    { id: 'later', bottom: 260, headerBottom: 240, rows: [] },
+  const box = (top, id) => ({ id, top, height: 40 })
+  // Today: header at 0, rows at 40, 80, 120. Tomorrow: header at 200, a row at 240. Later: a header
+  // at 320 and nothing in it.
+  const groups = [
+    { id: 'today', header: box(0), rows: [box(40, 'a'), box(80, 'b'), box(120, 'c')] },
+    { id: 'tomorrow', header: box(200), rows: [box(240, 'd')] },
+    { id: 'later', header: box(320), rows: [] },
   ]
-  test('finds the group under the pointer and the slot in it', () => {
-    expect(dropTargetAt(layout, 50)).toEqual({ groupId: 'today', slot: 0, header: false })
-    expect(dropTargetAt(layout, 115)).toEqual({ groupId: 'today', slot: 2, header: false })
-    expect(dropTargetAt(layout, 200)).toEqual({ groupId: 'tomorrow', slot: 1, header: false })
+  const b = { groupId: 'today', id: 'b' }
+  const at = (top, held = b, list = groups) => dropTargetAt(list, held, top, 40)
+
+  test('a row at home stays there until its leading edge crosses the middle of the next', () => {
+    expect(at(80)).toEqual({ groupId: 'today', slot: 1 })
+    expect(at(100)).toEqual({ groupId: 'today', slot: 1 })
+    expect(at(101)).toEqual({ groupId: 'today', slot: 3 })
+    expect(at(60)).toEqual({ groupId: 'today', slot: 1 })
+    expect(at(59)).toEqual({ groupId: 'today', slot: 0 })
   })
-  test('a header drops at the top of its group, and a group with no rows takes slot 0', () => {
-    expect(dropTargetAt(layout, 150)).toEqual({ groupId: 'tomorrow', slot: 0, header: true })
-    expect(dropTargetAt(layout, 250)).toEqual({ groupId: 'later', slot: 0, header: false })
+
+  test('past a header it joins that group at the top going down, and the one before at the end going up', () => {
+    expect(at(181)).toEqual({ groupId: 'tomorrow', slot: 0 })
+    expect(at(221)).toEqual({ groupId: 'tomorrow', slot: 1 })
+    const d = { groupId: 'tomorrow', id: 'd' }
+    expect(at(221, d)).toEqual({ groupId: 'tomorrow', slot: 0 })
+    expect(at(219, d)).toEqual({ groupId: 'today', slot: 3 })
+    expect(at(139, d)).toEqual({ groupId: 'today', slot: 2 })
   })
-  test('above the first group and below the last land in them', () => {
-    expect(dropTargetAt(layout, -10).groupId).toBe('today')
-    expect(dropTargetAt(layout, 900).groupId).toBe('later')
+
+  test('an empty group takes it, and past either end it stays in the last group that way', () => {
+    expect(at(301)).toEqual({ groupId: 'later', slot: 0 })
+    expect(at(9000)).toEqual({ groupId: 'later', slot: 0 })
+    expect(at(-9000)).toEqual({ groupId: 'today', slot: 0 })
   })
-  test('confined to one group, other groups are never the target', () => {
-    expect(dropTargetAt(layout, 200, 'today')).toEqual({ groupId: 'today', slot: 2, header: false })
-    expect(dropTargetAt(layout, 200, 'missing')).toBeNull()
+
+  test('groups left out are passed over, and one group alone confines it', () => {
+    expect(at(9000, b, groups.slice(0, 1))).toEqual({ groupId: 'today', slot: 3 })
+    expect(at(-9000, { groupId: 'later', id: 'z' }, [groups[0], { id: 'later', header: box(320), rows: [box(360, 'z')] }])).toEqual({ groupId: 'today', slot: 0 })
+    expect(at(230, { groupId: 'later', id: 'z' }, [groups[0], { id: 'later', header: box(320), rows: [box(360, 'z')] }])).toEqual({ groupId: 'today', slot: 3 })
+  })
+
+  test('a list with no headers works by its rows', () => {
+    const flat = [{ id: '_all', header: null, rows: groups[0].rows }]
+    expect(at(-50, { groupId: '_all', id: 'b' }, flat)).toEqual({ groupId: '_all', slot: 0 })
+    expect(at(500, { groupId: '_all', id: 'b' }, flat)).toEqual({ groupId: '_all', slot: 3 })
   })
 })
 

@@ -27,19 +27,6 @@ function shownInOrder(tasks) {
   return true
 }
 
-/**
- * The slot the pointer is over, for rows laid out top to bottom: 0 before the first row, n
- * after the last, and i for the gap above row i. The upper half of a row drops before it, the
- * lower half after it.
- */
-export function dropIndexAt(rects, y) {
-  for (let i = 0; i < rects.length; i += 1) {
-    const r = rects[i]
-    if (y < r.top + r.height / 2) return i
-  }
-  return rects.length
-}
-
 /** The slot a row at `index` of `count` moves to for the handle's menu and arrow keys. */
 export function stepSlot(index, count, action) {
   if (action === 'up') return Math.max(0, index - 1)
@@ -93,19 +80,47 @@ export function planReorder(tasks, taskId, toSlot) {
 }
 
 /**
- * Where a held row would land, for a list of groups laid out top to bottom. `layout` is each
- * group's `{ id, bottom, headerBottom, rows }` (the section's bottom edge, the header's, and the
- * rects of its top-level rows), `y` the pointer, and `onlyGroup` an id that confines the drop to
- * one group (the groupings that do not change a date). The result is `{ groupId, slot, header }`:
- * the group under the pointer, the gap within it (dropIndexAt), and whether the pointer is on its
- * header, which drops at the top. A collapsed or empty group has no rows, so its slot is 0.
+ * Where a held row would land, for a list of groups laid out top to bottom. `groups` is each
+ * group's `{ id, header, rows }`, the header (or null) and the rows as `{ top, height }`, the rows
+ * with their ids; `held` is the row's `{ groupId, id }`; `top` and `height` are where the held copy
+ * of it is now. The result is `{ groupId, slot }`, the slot counted with the held row in its place.
+ *
+ * A row is passed when the copy's leading edge crosses its middle, so a copy half way over the
+ * next row has already taken its place. Going down past a group's header lands at the top of that
+ * group, and going up past one lands at the end of the group before. A collapsed or empty group
+ * has no rows, so its slot is 0. Passing is measured against where everything stands with the held
+ * row at home, never against the rows as they slide, so a still pointer has one answer.
  */
-export function dropTargetAt(layout, y, onlyGroup = null) {
-  const groups = onlyGroup === null ? layout : layout.filter((g) => g.id === onlyGroup)
-  if (groups.length === 0) return null
-  const group = groups.find((g) => y < g.bottom) ?? groups[groups.length - 1]
-  const header = y < group.headerBottom
-  return { groupId: group.id, slot: header ? 0 : dropIndexAt(group.rows, y), header }
+export function dropTargetAt(groups, held, top, height) {
+  const g = groups.findIndex((group) => group.id === held.groupId)
+  const index = groups[g].rows.findIndex((row) => row.id === held.id)
+  const middle = (box) => box.top + box.height / 2
+  let target = { groupId: held.groupId, slot: index }
+  if (top > groups[g].rows[index].top) {
+    const bottom = top + height
+    for (let i = g; i < groups.length; i += 1) {
+      const { id, header, rows } = groups[i]
+      if (i > g) {
+        if (header && middle(header) >= bottom) return target
+        target = { groupId: id, slot: 0 }
+      }
+      for (let k = i === g ? index + 1 : 0; k < rows.length; k += 1) {
+        if (middle(rows[k]) >= bottom) return target
+        target = { groupId: id, slot: k + 1 }
+      }
+    }
+    return target
+  }
+  for (let i = g; i >= 0; i -= 1) {
+    const { id, header, rows } = groups[i]
+    if (i < g) target = { groupId: id, slot: rows.length }
+    for (let k = (i === g ? index : rows.length) - 1; k >= 0; k -= 1) {
+      if (middle(rows[k]) <= top) return target
+      target = { groupId: id, slot: k }
+    }
+    if (!header || middle(header) <= top) return target
+  }
+  return target
 }
 
 /**

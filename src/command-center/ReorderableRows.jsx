@@ -1,5 +1,5 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
-import { dropMarkClass, useReorderDrag } from './useReorderDrag'
+import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { heldClass, useReorderDrag } from './useReorderDrag'
 import { planReorder, stepSlot, tieRun } from './reorder'
 
 // The rows of the list, each with what its handle needs to move it. A
@@ -28,6 +28,12 @@ export function ReorderScope({ enabled, crossGroup = false, tie = null, groups, 
   const [notice, setNotice] = useState('')
   const groupsRef = useRef(groups)
   groupsRef.current = groups
+  const tieRef = useRef(tie)
+  tieRef.current = tie
+  const runOf = useCallback((groupId, taskId) => {
+    const tasks = groupsRef.current.find((g) => g.id === groupId)?.tasks ?? []
+    return tieRun(tasks, tasks.findIndex((t) => t.id === taskId), tieRef.current)
+  }, [])
   const isClosed = useCallback((id) => groupsRef.current.some((g) => g.id === id && g.closed), [])
 
   const moveAcross = useCallback((task, fromId, toId, slot) => {
@@ -53,10 +59,11 @@ export function ReorderScope({ enabled, crossGroup = false, tie = null, groups, 
     onReorder(plan)
   }, [crossGroup, tie, moveAcross, onReorder, onMoved])
 
-  const { containerRef, drag, startDrag, wasDrag } = useReorderDrag({ enabled, crossGroup, whole: tie !== null, isClosed, onRelease: commit })
+  const { containerRef, drag, startDrag, wasDrag } = useReorderDrag({ enabled, crossGroup, whole: tie !== null, isClosed, runOf, onRelease: commit })
 
   const dragging = drag !== null
-  useEffect(() => { onDragChange?.(dragging) }, [dragging, onDragChange])
+  // Before the paint, so what shows only while a row is held comes and goes in the same frame.
+  useLayoutEffect(() => { onDragChange?.(dragging) }, [dragging, onDragChange])
 
   const value = useMemo(
     () => ({ enabled, crossGroup, tie, groups, drag, startDrag, wasDrag, commit, moveAcross }),
@@ -100,11 +107,7 @@ function Rows({ groupId, tasks, children }) {
   const groupIndex = groups.findIndex((g) => g.id === groupId)
   const runs = useMemo(() => tasks.map((_, i) => tieRun(tasks, i, tie)), [tasks, tie])
 
-  // The handle knows its place in its run; the drag and the drop marks go by its place in the group.
-  const onPointerDown = useCallback((e, task) => {
-    const index = tasks.findIndex((t) => t.id === task.id)
-    if (index !== -1) startDrag(e, task, index, groupId, runs[index])
-  }, [startDrag, groupId, tasks, runs])
+  const onPointerDown = useCallback((e, task) => startDrag(e, task, groupId), [startDrag, groupId])
   const onMove = useCallback((task, action) => {
     const index = tasks.findIndex((t) => t.id === task.id)
     if (index === -1) return
@@ -144,6 +147,6 @@ function Rows({ groupId, tasks, children }) {
           quick: crossGroup ? { groups: QUICK_GROUPS.filter((id) => groups.some((g) => g.id === id)), onMoveTo } : null,
         }
       : null,
-    enabled ? dropMarkClass(drag, groupId, index, tasks.length) : '',
+    enabled ? heldClass(drag, groupId, task.id) : '',
   ))
 }

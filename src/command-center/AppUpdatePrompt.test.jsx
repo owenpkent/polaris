@@ -46,6 +46,13 @@ beforeEach(() => {
 afterEach(() => cleanup())
 
 const dialog = () => screen.findByRole('dialog', { name: 'Update ready' })
+// The prompt opens when a promise settles, outside act, so it can be on the page a moment before its
+// effects run. They move the focus to Install and then listen for Esc and Tab, all in one go, so
+// once Install has the focus a key press is heard.
+const dialogListening = async () => {
+  await dialog()
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Install' })))
+}
 
 describe('AppUpdatePrompt', () => {
   test('shows for a ready newer version', async () => {
@@ -108,7 +115,7 @@ describe('AppUpdatePrompt', () => {
 
   test('Esc acts as Later', async () => {
     render(<AppUpdatePrompt />)
-    await dialog()
+    await dialogListening()
     fireEvent.keyDown(window, { key: 'Escape' })
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     expect(n.requestNotificationPermission).toHaveBeenCalledTimes(1)
@@ -116,7 +123,7 @@ describe('AppUpdatePrompt', () => {
 
   test('Tab stays inside the dialog', async () => {
     render(<AppUpdatePrompt />)
-    await dialog()
+    await dialogListening()
     const install = screen.getByRole('button', { name: 'Install' })
     install.focus()
     fireEvent.keyDown(window, { key: 'Tab' })

@@ -26,7 +26,7 @@ export default defineConfig({
   // Dashboard unit tests (npm test). Command Center has its own node:test suite.
   test: {
     environment: 'jsdom',
-    include: ['src/**/*.test.{js,jsx}', 'e2e/**/*.test.js', 'mobile/scripts/**/*.test.js'],
+    include: ['src/**/*.test.{js,jsx}', 'e2e/**/*.test.js', 'mobile/scripts/**/*.test.js', 'scripts/**/*.test.js'],
     restoreMocks: true,
     setupFiles: ['src/setupTests.js'],
     // `cc update` runs this suite on the install's own machine, which may be busy (an editor, an

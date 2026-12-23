@@ -377,6 +377,33 @@ test.describe('My tasks', { tag: ['@flow'] }, () => {
     expect(await listTaskTitles(request)).toContain(title)
   })
 
+  // Focus is in "When is it due?", not the name, so it is the click that closes the picker that
+  // adds the task, with the day picked there. It once left the row unsaved, name and day showing,
+  // until it was clicked back into.
+  test('a click elsewhere with "When is it due?" open adds the task on the day picked', async ({ page, request }, testInfo) => {
+    test.skip(isPhone(testInfo), 'the picker covers the list on a phone; the unit tests cover a tap')
+    const title = `UI test picked then clicked away ${testInfo.project.name}`
+    await openView(page)
+    await page.getByRole('button', { name: 'Add task' }).first().click()
+    const input = page.getByRole('textbox', { name: 'New task name' })
+    await input.fill(title)
+    await page.getByRole('button', { name: /^Due date(: .+)?$/ }).click()
+    const due = page.getByRole('dialog', { name: `Due date for ${title}` })
+    await due.getByRole('button', { name: 'Tomorrow', exact: true }).click()
+    await page.getByRole('button', { name: 'Expand Later' }).click()
+    await expect(due).toHaveCount(0)
+    await expect(input).toHaveCount(0)
+    await expect(row(page, title)).toBeVisible()
+    const res = await request.get(`/api/tasks?text=${encodeURIComponent(title)}`, { headers: { Authorization: `Bearer ${TOKEN}` } })
+    const [task] = (await res.json()).tasks.filter((t) => t.title === title)
+    const tomorrow = await page.evaluate(() => {
+      const d = new Date()
+      d.setDate(d.getDate() + 1)
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+    })
+    expect(task?.dueAt).toBe(tomorrow)
+  })
+
   test('Esc cancels Add task without creating anything', async ({ page, request }) => {
     await openView(page)
     const before = (await listTaskTitles(request)).length
@@ -439,7 +466,7 @@ test.describe('My tasks', { tag: ['@flow'] }, () => {
     expect(new URL(page.url()).searchParams.has('task')).toBe(false)
   })
 
-  test('on a phone, a task created with the default No date, or a date in Later, is shown', async ({ page }, testInfo) => {
+  test('on a phone, a new task is due today by default, and one with No date or a date in Later is shown', async ({ page }, testInfo) => {
     test.skip(!isPhone(testInfo), 'phone layout only')
     // Both groups start collapsed (DEFAULT_COLLAPSED in MyTasksTab.jsx): the new task's group
     // opens, or a good save looks like a failed one.
@@ -447,9 +474,18 @@ test.describe('My tasks', { tag: ['@flow'] }, () => {
     await expect(page.getByRole('button', { name: 'Expand Later' })).toBeVisible()
     const sheet = page.getByRole('dialog', { name: 'New task' })
 
-    const noDate = `UI test default date ${testInfo.project.name}`
+    const today = `UI test default date ${testInfo.project.name}`
+    await page.getByRole('button', { name: 'New task' }).click()
+    await sheet.getByRole('textbox', { name: 'New task name' }).fill(today)
+    await expect(sheet.getByRole('button', { name: 'Today', exact: true })).toHaveAttribute('aria-pressed', 'true')
+    await sheet.getByRole('button', { name: 'Create' }).click()
+    await expect(sheet).toHaveCount(0)
+    await expect(page.getByRole('button', { name: `Change due date for ${today}` })).toHaveText('Today')
+
+    const noDate = `UI test no date ${testInfo.project.name}`
     await page.getByRole('button', { name: 'New task' }).click()
     await sheet.getByRole('textbox', { name: 'New task name' }).fill(noDate)
+    await sheet.getByRole('button', { name: 'No date', exact: true }).click()
     await sheet.getByRole('button', { name: 'Create' }).click()
     await expect(sheet).toHaveCount(0)
     await expect(row(page, noDate)).toBeVisible()
@@ -579,7 +615,7 @@ test.describe('My tasks', { tag: ['@flow'] }, () => {
     await expect.poll(() => reorderOrder(page, 'reorder-keys')).toEqual([`Open ${first}`, `Open ${second}`])
   })
 
-  test('under the manual sort dragging a handle drops the row where the gap opens', async ({ page, request }, testInfo) => {
+  test('under the manual sort dragging a handle drops the row where the rows make room', async ({ page, request }, testInfo) => {
     const first = await createTask(request, testInfo, 'reorder-drag', { position: endPosition() })
     const second = await createTask(request, testInfo, 'reorder-drag', { position: endPosition() })
     await openView(page)
@@ -594,48 +630,88 @@ test.describe('My tasks', { tag: ['@flow'] }, () => {
     await page.mouse.move(from.x + from.width / 2, from.y - 10, { steps: 4 })
     await page.mouse.move(from.x + from.width / 2, target.y + 6, { steps: 6 })
     await expect(rowEl(page, second)).toHaveClass(/is-dragging/)
-    await expect(rowEl(page, first)).toHaveClass(/is-drop-before/)
+    // The row it passed slides down into the place it came from.
+    await expect.poll(async () => Math.round((await rowEl(page, first).boundingBox()).y)).toBe(Math.round(target.y + target.height))
     await page.mouse.up()
     await expect.poll(() => reorderOrder(page, 'reorder-drag')).toEqual([`Open ${second}`, `Open ${first}`])
     await expect(page.getByRole('menu')).toHaveCount(0)
   })
 
-  // The rows part where the held row would land, which moves what the pointer is over. Measured
-  // as it stands, the pointer would chase the gap it opened, and the mark would flicker or jump.
-  test('under the manual sort the gap a held row opens stays put under a still pointer', async ({ page, request }, testInfo) => {
-    const held = await createTask(request, testInfo, 'reorder-gap', { position: endPosition() })
-    const middle = await createTask(request, testInfo, 'reorder-gap', { position: endPosition() })
-    const last = await createTask(request, testInfo, 'reorder-gap', { position: endPosition() })
+  // The rows slide past the held row rather than the list opening a second space for it, so the
+  // list keeps its length, a still pointer has one answer, and nothing jumps on the way or at the
+  // end: the row lands where the empty place was.
+  test('under the manual sort the rows slide past a held row and the list never grows', async ({ page, request }, testInfo) => {
+    const held = await createTask(request, testInfo, 'reorder-slide', { position: endPosition() })
+    const middle = await createTask(request, testInfo, 'reorder-slide', { position: endPosition() })
+    const last = await createTask(request, testInfo, 'reorder-slide', { position: endPosition() })
     await openView(page)
     await manualSort(page)
     await rowEl(page, middle).evaluate((el) => el.scrollIntoView({ block: 'center' }))
+    const top = async (title) => Math.round((await rowEl(page, title).boundingBox()).y)
+    const rest = { held: await top(held), middle: await top(middle), last: await top(last) }
     const from = await page.getByRole('button', { name: `Reorder ${held}` }).boundingBox()
+    const height = (await rowEl(page, held).boundingBox()).height
     const x = from.x + from.width / 2
-    // Where the last row sits with no gap open: the pointer positions below are measured from here.
-    const rest = await rowEl(page, last).boundingBox()
-    const gapOpened = (row, side) => expect.poll(() => row.evaluate((el, s) => parseFloat(getComputedStyle(el)[s]), side)).toBeGreaterThan(30)
-    await page.mouse.move(x, from.y + from.height / 2)
+    const y = from.y + from.height / 2
+    const tops = async () => ({ held: await top(held), middle: await top(middle), last: await top(last) })
+    await page.mouse.move(x, y)
     await page.mouse.down()
-    await page.mouse.move(x, from.y + from.height + 4, { steps: 4 })
 
-    // Under the last row of the group: its bottom edge moves with the gap.
-    await page.mouse.move(x, rest.y + rest.height - 6, { steps: 6 })
-    await expect(rowEl(page, last)).toHaveClass(/is-drop-after/)
-    await gapOpened(rowEl(page, last), 'marginBottom')
-    await page.mouse.move(x, rest.y + rest.height - 5)
-    await expect(rowEl(page, last)).toHaveClass(/is-drop-after/)
+    // Picked up, before it reaches the next row: the empty groups show as drop targets, and the
+    // rows under the pointer stay where they are.
+    await page.mouse.move(x, y + 8, { steps: 3 })
+    await expect(rowEl(page, held)).toHaveClass(/is-dragging/)
+    await expect.poll(tops).toEqual(rest)
+    const pageHeight = await page.evaluate(() => document.documentElement.scrollHeight)
 
-    // Over a row, which moves down out from under the pointer: the pointer is now in the gap.
-    await page.mouse.move(x, rest.y + 6, { steps: 4 })
-    await expect(rowEl(page, last)).toHaveClass(/is-drop-before/)
-    await gapOpened(rowEl(page, last), 'marginTop')
-    await page.mouse.move(x, rest.y + 7)
-    await expect(rowEl(page, last)).toHaveClass(/is-drop-before/)
+    // Most of the way over the next row: it has slid up, and its place is the held row's.
+    await page.mouse.move(x, y + height * 0.75, { steps: 4 })
+    await expect.poll(tops).toEqual({ held: rest.middle, middle: rest.held, last: rest.last })
+    await page.mouse.move(x, y + height * 0.75 + 1)
+    await expect.poll(tops).toEqual({ held: rest.middle, middle: rest.held, last: rest.last })
+    expect(await page.evaluate(() => document.documentElement.scrollHeight)).toBe(pageHeight)
 
+    // Back: it slides down again. Esc then puts everything where it was.
+    await page.mouse.move(x, y + 4, { steps: 4 })
+    await expect.poll(tops).toEqual(rest)
+    await page.mouse.move(x, y + height * 1.75, { steps: 6 })
+    await expect.poll(tops).toEqual({ held: rest.last, middle: rest.held, last: rest.middle })
     await page.keyboard.press('Escape')
     await page.mouse.up()
     await expect(rowEl(page, held)).not.toHaveClass(/is-dragging/)
-    await expect.poll(() => reorderOrder(page, 'reorder-gap')).toEqual([`Open ${held}`, `Open ${middle}`, `Open ${last}`])
+    await expect.poll(tops).toEqual(rest)
+
+    // Dropped, it stays where the empty place was, and the copy is gone once it has landed.
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    await page.mouse.move(x, y + height * 1.75, { steps: 8 })
+    await expect.poll(tops).toEqual({ held: rest.last, middle: rest.held, last: rest.middle })
+    await page.mouse.up()
+    expect(await tops()).toEqual({ held: rest.last, middle: rest.held, last: rest.middle })
+    await expect(page.locator('[inert][aria-hidden="true"]')).toHaveCount(0)
+    await expect.poll(() => reorderOrder(page, 'reorder-slide')).toEqual([`Open ${middle}`, `Open ${last}`, `Open ${held}`])
+  })
+
+  test('a row held still at the edge of the window goes on scrolling the page', async ({ page, request }, testInfo) => {
+    const title = await createTask(request, testInfo, 'reorder-scroll', { position: endPosition() })
+    // A short window, so the list is longer than it at any width.
+    await page.setViewportSize({ width: page.viewportSize().width, height: 480 })
+    await openView(page)
+    await manualSort(page)
+    await rowEl(page, title).evaluate((el) => el.scrollIntoView({ block: 'center' }))
+    const from = await page.getByRole('button', { name: `Reorder ${title}`, exact: true }).boundingBox()
+    const x = from.x + from.width / 2
+    await page.mouse.move(x, from.y + from.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(x, page.viewportSize().height - 20, { steps: 6 })
+    const scrolled = () => page.evaluate(() => window.scrollY)
+    const start = await scrolled()
+    await expect.poll(scrolled).toBeGreaterThan(start + 100)
+    await page.keyboard.press('Escape')
+    await page.mouse.up()
+    const end = await scrolled()
+    await page.evaluate(() => new Promise((done) => { requestAnimationFrame(() => requestAnimationFrame(done)) }))
+    expect(await scrolled()).toBe(end)
   })
 
   // Under the manual sort with the default grouping, a row can leave its day: the group it lands
@@ -645,17 +721,24 @@ test.describe('My tasks', { tag: ['@flow'] }, () => {
 
   // Holds a task's handle and moves it to the header of the named group, which a range group
   // only shows once a row is held. Returns with the button still down.
+  //
+  // The header has to be in the window, clear of the edges where the page scrolls under the pointer,
+  // so the row starts near it: at the end of its group, with any group in between collapsed.
   async function dragToHeader(page, title, header) {
-    const handle = page.getByRole('button', { name: `Reorder ${title}` })
+    const handle = page.getByRole('button', { name: `Reorder ${title}`, exact: true })
     await rowEl(page, title).evaluate((el) => el.scrollIntoView({ block: 'center' }))
     const from = await handle.boundingBox()
-    await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2)
+    const x = from.x + from.width / 2
+    await page.mouse.move(x, from.y + from.height / 2)
     await page.mouse.down()
-    await page.mouse.move(from.x + from.width / 2, from.y + 20, { steps: 4 })
-    const target = page.getByRole('button', { name: `Collapse ${header}` })
+    await page.mouse.move(x, from.y + from.height / 2 + 8, { steps: 4 })
+    await expect(rowEl(page, title)).toHaveClass(/is-dragging/)
+    const target = page.getByRole('button', { name: new RegExp(`^(Collapse|Expand) ${header}$`) })
     await expect(target).toBeVisible()
     const box = await target.boundingBox()
-    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 8 })
+    const y = box.y + box.height / 2
+    expect(y > 100 && y < page.viewportSize().height - 100, `the ${header} header is at ${y}px, too near the edge or past it`).toBe(true)
+    await page.mouse.move(x, y, { steps: 8 })
   }
 
   // The store puts a new task first; one added from the list's own row stays where it was typed,
@@ -728,12 +811,24 @@ test.describe('My tasks', { tag: ['@flow'] }, () => {
     await expect(page.locator('[data-reorder-group="tomorrow"]').getByRole('button', { name: `Open ${title}` })).toBeVisible()
     await openView(page)
     await expect(dueButton(page, title)).toContainText('Tomorrow')
+
+    // Up onto the header too, from the group below it: the day is the one under the pointer.
+    const soon = new Date(Date.now() + 3 * 86400000)
+    const dueAt = [soon.getFullYear(), String(soon.getMonth() + 1).padStart(2, '0'), String(soon.getDate()).padStart(2, '0')].join('-')
+    const below = await createTask(request, testInfo, 'day-drag-below', { dueAt, priority: 'urgent' })
+    await openView(page)
+    await page.getByRole('button', { name: 'Collapse Tomorrow' }).click()
+    await dragToHeader(page, below, 'Tomorrow')
+    await expect(page.locator('[data-reorder-group="tomorrow"] [data-reorder-header]')).toHaveClass(/is-drop-target/)
+    await page.mouse.up()
+    await expect(dueButton(page, below)).toContainText('Tomorrow')
   })
 
   test('dragging a row into Next 7 days opens the date picker on it; Escape puts the row back, a pick saves', async ({ page, request }, testInfo) => {
-    const title = await createTask(request, testInfo, 'range-drag')
+    const title = await createTask(request, testInfo, 'range-drag', { position: endPosition() })
     await openView(page)
     await manualSort(page)
+    await page.getByRole('button', { name: 'Collapse Tomorrow' }).click()
     await dragToHeader(page, title, 'Next 7 days')
     await page.mouse.up()
     const picker = page.getByRole('dialog', { name: `Due date for ${title}` })
@@ -751,6 +846,7 @@ test.describe('My tasks', { tag: ['@flow'] }, () => {
     await expect(picker).toBeVisible()
     await picker.getByRole('button', { name: 'Tomorrow', exact: true }).click()
     await expect(picker).toHaveCount(0)
+    await page.getByRole('button', { name: 'Expand Tomorrow' }).click()
     await expect(dueButton(page, title)).toContainText('Tomorrow')
     await openView(page)
     await expect(dueButton(page, title)).toContainText('Tomorrow')
@@ -1046,7 +1142,7 @@ test.describe('My tasks date buttons on a phone', { tag: ['@flow', '@all-widths'
   // The group's own Add task row is the inline row a phone shows (the toolbar and the floating
   // button open the sheet). Its date button keeps a column of its own, so a long date never
   // squeezes the name box and the button never shrinks to its words.
-  test('on a phone the Add task row in a group keeps its date button and its name box usable', async ({ page }, testInfo) => {
+  test('on a phone the Add task row in a group keeps its date button and its name box usable', async ({ page, request }, testInfo) => {
     test.skip(!isPhone(testInfo), 'phone layout only')
     await openView(page)
     await page.locator('section', { has: page.getByRole('button', { name: 'Collapse Today' }) }).getByRole('button', { name: 'Add task' }).click()
@@ -1062,9 +1158,9 @@ test.describe('My tasks date buttons on a phone', { tag: ['@flow', '@all-widths'
       expect(date.x + date.width).toBeLessThanOrEqual(page.viewportSize().width + 1)
     }
     await measure()
-    // Pick tomorrow with a time, then leave the picker with a click outside it. The picker covers
-    // the name on a phone, so the corner of the screen stands in for a click back in the name: the
-    // picks stay on the row either way (Esc would discard them).
+    // Pick tomorrow with a time, then leave the picker with a tap outside it. The picker covers the
+    // row on a phone, so the tap is outside the row too, and it adds the task with the picks, as
+    // leaving does (Esc would discard them).
     await dateButton.click()
     const due = page.getByRole('dialog', { name: 'Due date for UI test phone inline grid' })
     await due.getByRole('button', { name: 'Tomorrow', exact: true }).click()
@@ -1072,8 +1168,39 @@ test.describe('My tasks date buttons on a phone', { tag: ['@flow', '@all-widths'
     await due.getByLabel('Time').fill('23:59')
     await page.mouse.click(2, 2)
     await expect(due).toHaveCount(0)
-    await expect(dateButton).toContainText('Tomorrow')
-    await measure()
+    await expect(input).toHaveCount(0)
+    const tomorrow = await page.evaluate(() => {
+      const d = new Date()
+      d.setDate(d.getDate() + 1)
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+    })
+    const res = await request.get('/api/tasks?text=UI%20test%20phone%20inline%20grid', { headers: { Authorization: `Bearer ${TOKEN}` } })
+    const added = (await res.json()).tasks.filter((t) => t.title === 'UI test phone inline grid')
+    expect(added.map((t) => t.dueAt)).toEqual([`${tomorrow}T23:59`])
+  })
+
+  // A tap on Board switches the view on its click, which takes the row away, so the tap adds the
+  // task before that click and does not wait for it (a wait once lost the task).
+  test('on a phone a tap on Board with "When is it due?" open adds the task on the day picked', async ({ page, request }, testInfo) => {
+    test.skip(!isPhone(testInfo), 'phone layout only')
+    const title = `UI test tapped Board ${testInfo.project.name}`
+    await openView(page)
+    await page.locator('section', { has: page.getByRole('button', { name: 'Collapse Today' }) }).getByRole('button', { name: 'Add task' }).click()
+    await page.getByRole('textbox', { name: 'New task name' }).fill(title)
+    await page.getByRole('button', { name: /^Due date(: .+)?$/ }).click()
+    const due = page.getByRole('dialog', { name: `Due date for ${title}` })
+    await due.getByRole('button', { name: 'Tomorrow', exact: true }).tap()
+    await page.getByRole('navigation', { name: 'Primary' }).getByRole('button', { name: 'Board' }).tap()
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Board')
+    const tomorrow = await page.evaluate(() => {
+      const d = new Date()
+      d.setDate(d.getDate() + 1)
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+    })
+    await expect.poll(async () => {
+      const res = await request.get(`/api/tasks?text=${encodeURIComponent(title)}`, { headers: { Authorization: `Bearer ${TOKEN}` } })
+      return (await res.json()).tasks.filter((t) => t.title === title).map((t) => t.dueAt)
+    }).toEqual([tomorrow])
   })
 })
 

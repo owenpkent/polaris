@@ -1,4 +1,5 @@
 import { describe, test, expect, vi, afterEach } from 'vitest'
+import { useState } from 'react'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import InlineTaskInput from './InlineTaskInput'
 import { getDueBounds } from './dueDates'
@@ -16,6 +17,15 @@ async function openPicker(input, title = 'Buy milk') {
   fireEvent.change(input, { target: { value: title } })
   fireEvent.click(screen.getByRole('button', { name: /^Due date(: .+)?$/ }))
   return screen.findByRole('dialog', { name: `Due date for ${title}` })
+}
+
+// A click on a quick date, which takes focus as a pointer press does in a browser. jsdom moves no
+// focus on a click, so focus would stay in the name box, where the row starts it, and a press that
+// leaves the picker would look like one that came back to the row.
+function pickInPicker(name) {
+  const button = screen.getByRole('button', { name })
+  button.focus()
+  fireEvent.click(button)
 }
 
 describe('InlineTaskInput', () => {
@@ -348,32 +358,92 @@ describe('InlineTaskInput', () => {
     expect(onCancel).not.toHaveBeenCalled()
   })
 
-  // Leaving the picker is not Esc: a click outside it keeps the picks on the row, adds nothing,
-  // and the next add uses them (CONTRIBUTING.md, "Leaving an edit").
-  test('a click outside the picker keeps the day and repeat picked, and the next add uses them', async () => {
+  // Leaving the picker is not Esc: a click outside it that lands in the row keeps the picks on the
+  // row, adds nothing, and the next add uses them (CONTRIBUTING.md, "Leaving an edit").
+  test('a click from the picker into the row keeps the day and repeat picked, and the next add uses them', async () => {
     const { input, onSubmit } = setup()
     await openPicker(input)
-    fireEvent.click(screen.getByRole('button', { name: 'Tomorrow' }))
+    pickInPicker('Tomorrow')
     fireEvent.change(screen.getByRole('combobox', { name: 'Repeats' }), { target: { value: 'daily' } })
-    fireEvent.mouseDown(document.body)
+    fireEvent.pointerDown(input)
+    fireEvent.mouseDown(input)
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    input.focus()
+    fireEvent.pointerUp(input)
+    fireEvent.click(input)
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)))
     expect(onSubmit).not.toHaveBeenCalled()
     expect(screen.getByRole('button', { name: /^Due date: / })).toBeTruthy()
     fireEvent.keyDown(input, { key: 'Enter' })
     await waitFor(() => expect(onSubmit).toHaveBeenCalledWith('Buy milk', { dueAt: getDueBounds().tomorrow, recurrence: 'daily' }))
   })
 
-  test('a click outside the picker that also leaves the row adds the task once with the picks', async () => {
+  // The row that once sat with its name and day, unsaved, until it was clicked back into: focus
+  // is in the picker, so the name has no blur, and the press that closes the picker adds the task.
+  test('a click outside the picker and the row adds the task once with the picks, on the release', async () => {
     const { input, onSubmit, onCancel } = setup()
     input.focus()
     await openPicker(input)
-    fireEvent.click(screen.getByRole('button', { name: 'Tomorrow' }))
+    pickInPicker('Tomorrow')
+    fireEvent.pointerDown(document.body)
     fireEvent.mouseDown(document.body)
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    input.focus()
-    fireEvent.pointerDown(document.body)
-    input.blur()
+    expect(onSubmit).not.toHaveBeenCalled()
     fireEvent.pointerUp(document.body)
+    fireEvent.click(document.body)
+    await waitFor(() => expect(onCancel).toHaveBeenCalledTimes(1))
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+    expect(onSubmit).toHaveBeenCalledWith('Buy milk', { dueAt: getDueBounds().tomorrow, recurrence: null })
+  })
+
+  // A tap on the tab bar's Board switches the view on its click, which takes the row away, so the
+  // add cannot wait past the tap's mousedown.
+  test('a tap outside the picker on a control that takes the row away still adds the task', async () => {
+    const onSubmit = vi.fn().mockResolvedValue(undefined)
+    function Harness() {
+      const [shown, setShown] = useState(true)
+      return (
+        <>
+          <button type="button" onClick={() => setShown(false)}>Board</button>
+          {shown && <InlineTaskInput onSubmit={onSubmit} onCancel={() => {}} gridTemplateColumns="1fr 1fr" />}
+        </>
+      )
+    }
+    render(<Harness />)
+    await openPicker(screen.getByRole('textbox', { name: 'New task name' }))
+    pickInPicker('Tomorrow')
+    const board = screen.getByRole('button', { name: 'Board' })
+    fireEvent.pointerDown(board)
+    fireEvent.pointerUp(board)
+    await act(async () => { fireEvent.mouseDown(board) })
+    fireEvent.click(board)
+    expect(screen.queryByRole('textbox', { name: 'New task name' })).toBeNull()
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+    expect(onSubmit).toHaveBeenCalledWith('Buy milk', { dueAt: getDueBounds().tomorrow, recurrence: null })
+  })
+
+  test('a tap from the picker into the row keeps the picks and adds nothing', async () => {
+    const { input, onSubmit } = setup()
+    await openPicker(input)
+    pickInPicker('Tomorrow')
+    fireEvent.pointerDown(input)
+    fireEvent.pointerUp(input)
+    await act(async () => { fireEvent.mouseDown(input) })
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    fireEvent.click(input)
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)))
+    expect(onSubmit).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: /^Due date: / })).toBeTruthy()
+  })
+
+  // A touch reaches the picker's outside-press check only after the release.
+  test('a tap outside the picker and the row adds the task once with the picks', async () => {
+    const { input, onSubmit, onCancel } = setup()
+    await openPicker(input)
+    pickInPicker('Tomorrow')
+    fireEvent.pointerDown(document.body)
+    fireEvent.pointerUp(document.body)
+    fireEvent.mouseDown(document.body)
     await waitFor(() => expect(onCancel).toHaveBeenCalledTimes(1))
     expect(onSubmit).toHaveBeenCalledTimes(1)
     expect(onSubmit).toHaveBeenCalledWith('Buy milk', { dueAt: getDueBounds().tomorrow, recurrence: null })

@@ -39,6 +39,11 @@
     <!-- Permissions -->
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Lets the WebView watch the phone's network changes. Without it Chromium's network stack is
+         never told that a VPN such as Tailscale came up, so it keeps its old sockets and the page
+         never hears `online` (WebView starts its NetworkChangeNotifier only for an app that holds
+         this). Normal permission, no prompt; no code of ours reads the network state. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Lets the app hand a downloaded release to the system installer (AppUpdaterPlugin). The
          owner still allows it once in Android's settings, and confirms each install. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />

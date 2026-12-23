@@ -4,6 +4,7 @@ import { useConnection } from './command-center/ConnectionContext'
 import { STALE_AFTER_MS, setLastSync, useOfflineStatus } from './command-center/offlineStatus'
 import { discardOutbox, flushOutbox } from './command-center/outbox'
 import { useMirrorWarm } from './command-center/useMirrorWarm'
+import { useReconnect } from './command-center/reconnect'
 
 function formatWhen(at, now) {
   const date = new Date(at)
@@ -47,13 +48,15 @@ export function Strip({ tone, soft, icon: Icon, children, actions }) {
 // Shown under the top bar. While the server cannot be reached every tab reads the local copy
 // (offlineCache.js), task edits are queued (outbox.js), and every other control that writes is
 // disabled. When the server is back it reports what happened to the queued edits. It also owns
-// useMirrorWarm, since it is the one component that is always mounted inside the connection.
+// useMirrorWarm and useReconnect (the checks that bring the app back, and the Try again button
+// for the same check), since it is the one component that is always mounted inside the connection.
 // In local mode (no connection yet) it says where new tasks are kept and offers the way to connect.
 export default function OfflineBanner({ now = Date.now(), onConnect }) {
   const { connected, local, baseUrl, token } = useConnection()
   const { offline, lastOnlineAt, pending, lastSync } = useOfflineStatus()
   const [busy, setBusy] = useState(false)
   useMirrorWarm()
+  const { retry, checking, failed } = useReconnect()
 
   if (local) {
     return (
@@ -79,11 +82,17 @@ export default function OfflineBanner({ now = Date.now(), onConnect }) {
       ? 'Showing the copy saved on this device.'
       : `Showing data from ${formatWhen(lastOnlineAt, now)}.`
     return (
-      <Strip tone={tone} soft={stale ? 'var(--red-soft)' : 'var(--yellow-soft)'} icon={WifiOff}>
+      <Strip
+        tone={tone}
+        soft={stale ? 'var(--red-soft)' : 'var(--yellow-soft)'}
+        icon={WifiOff}
+        actions={<button type="button" className="btn" disabled={checking} onClick={retry}>{checking ? 'Checking' : 'Try again'}</button>}
+      >
         <strong style={{ color: tone }}>Offline.</strong> {showing}
         {stale ? ' That is more than a day old.' : ''} Task changes are saved on this device and sent when the
         server is back. Everything else is off.
         {pending > 0 ? ` ${plural(pending, 'change', 'changes')} waiting.` : ''}
+        {failed ? ' The server did not answer just now.' : ''}
       </Strip>
     )
   }

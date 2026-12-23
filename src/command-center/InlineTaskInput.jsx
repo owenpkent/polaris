@@ -14,8 +14,8 @@ import { afterRelease, usePointerPress } from './pointerPress'
 // the button follows the name). It opens "When is it due?" (AddDuePanel.jsx) under itself, on
 // the group's date, with Repeats under the month: Add task there calls onSubmit(title, { dueAt,
 // recurrence }), and the next row starts on the group's date again. Esc there goes back to the
-// title, dropping what was picked; a click outside it keeps the picks on the row without adding the
-// task, and a click that also leaves the row adds it with them. Esc in the title, or
+// title, dropping what was picked; a click outside it that lands in the row keeps the picks on the
+// row without adding the task, and one that lands outside the row adds it with them. Esc in the title, or
 // leaving it empty, closes the row with nothing saved. A click elsewhere with a title in it adds
 // the task on the row's date, as Enter does, and closes the row once it is saved; leaving it by
 // keyboard keeps the draft. A create that fails keeps the title and what Add task handed over
@@ -108,14 +108,20 @@ export default function InlineTaskInput({ onSubmit, onCancel, gridTemplateColumn
   }
 
   // The picker closed any way but Esc or Add task (a click outside it): the picks stay on the row.
-  // Closing it adds nothing; a click away that also leaves the row adds through addOnLeave, which
-  // reads them from picksRef.
+  // A click that lands in the row adds nothing. One that lands outside the row too leaves it, so it
+  // adds the task with the picks (addOnLeave, which reads them from picksRef), as a click away from
+  // the name does. Focus was in the picker, not the name, so no blur of the name can do it: the
+  // press that closed the picker does, on its release (a mouse), or at once (a touch, whose press
+  // reaches the picker only after the release, with the click next: a tap on Board switches the
+  // view on that click, so the add cannot wait for it, and goes by where the tap landed).
   function keepPicks(picked, draft) {
     picksRef.current = { dueAt: picked, recurrence: draft.recurrence, customRepeat: draft.customRepeat }
     if (!mounted.current) return
     setDueAt(picked)
     setRecurrence(draft.recurrence)
     setCustomRepeat(draft.customRepeat)
+    if (press.current.held) afterRelease(addOnLeave)
+    else if (press.current.clicking) addOnLeave({ target: press.current.target })
   }
 
   function handleBlur(e) {
@@ -126,7 +132,7 @@ export default function InlineTaskInput({ onSubmit, onCancel, gridTemplateColumn
     }
     if (title.trim()) {
       if (!press.current.clicking) return
-      if (press.current.held) afterRelease(addOnLeave)
+    if (press.current.held) afterRelease(addOnLeave)
       else addOnLeave()
       return
     }

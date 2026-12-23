@@ -62,7 +62,7 @@ To look around without creating your real database, run:
 npm run mockup
 ```
 
-It builds a scratch database with demo tasks in your temp folder and opens the dashboard already connected. Close it with Ctrl+C. Your real data, which you create next, is untouched.
+It builds a scratch database with demo tasks in your temp folder and opens the dashboard already connected. Close it with Ctrl+C. Your real tasks, which you create next, are untouched. Later on, if you run it again on Windows, leave its GitHub sign-in and backup encryption alone: those two are shared with the real server.
 
 If you ever run the daemon by hand for an experiment, point it at scratch locations so it cannot touch your real files. Do it in a separate terminal window and close that window when you are done:
 

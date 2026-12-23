@@ -84,6 +84,22 @@ test('every committed rules seed is a rule the validator accepts', async () => {
   assert.ok(triggers.has('schedule'), 'no rules seed has a schedule trigger');
 });
 
+// Review of #227: package.json overrides tar to 8, which breaks cmake-js's Node header download
+// (it pipes into tar.extract's return value, a promise in tar 8). That is safe only while cmake-js
+// never runs here: Jazzer.js ships a prebuilt fuzzer for the platforms we fuzz on (linux-x64 in
+// fuzz.yml, win32-x64 locally), and nothing in this repo calls cmake-js. If a Jazzer upgrade drops
+// one of those prebuilds, this fails before the build falls back to cmake-js.
+test('Jazzer.js loads a prebuilt fuzzer, so cmake-js and its tar 7 header download never run', () => {
+  const prebuilds = join(packageRoot, 'node_modules', '@jazzer.js', 'fuzzer', 'prebuilds');
+  for (const platform of ['linux-x64', 'win32-x64']) {
+    assert.ok(existsSync(join(prebuilds, `fuzzer-${platform}.node`)), `@jazzer.js/fuzzer has no ${platform} prebuild`);
+  }
+  const pkg = JSON.parse(readFileSync(join(packageRoot, 'package.json'), 'utf8'));
+  for (const script of Object.values(pkg.scripts as Record<string, string>)) {
+    assert.ok(!script.includes('cmake-js'), `a package script calls cmake-js: ${script}`);
+  }
+});
+
 for (const t of targets) {
   test(`fuzz target ${t} runs on the empty input, its seeds, and random bytes`, async () => {
     const mod = await import(`../../fuzz/targets/${t}.fuzz.ts`) as { fuzz: (data: Buffer) => void | Promise<void> };

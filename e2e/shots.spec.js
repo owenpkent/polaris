@@ -2,7 +2,7 @@ import { test, expect } from './fixtures.js'
 import { copyFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { TOKEN } from './server.js'
-import { LONG_SUFFIX, UPDATE_INSTALLED, VIEWS, applyViewSettings, boardCardExtras, clippedContent, createTask, danglingLines, endPosition, emptyRequest, failRequest, failureBanner, fakeUpdate, gotoView, holdRequest, isPhone, longNames, openTask, openView, pinServerClock, seedThread } from './support.js'
+import { LONG_SUFFIX, UPDATE_INSTALLED, VIEWS, applyViewSettings, boardCardExtras, clippedContent, createTask, danglingLines, endPosition, emptyRequest, failRequest, failureBanner, fakeUpdate, gotoView, holdRequest, isPhone, longNames, openKeyboard, openTask, openView, pinServerClock, seedThread } from './support.js'
 
 // Screenshots of every view and its main states, one file per view, state, width, and theme
 // (`npm run shots`, scripts/shots.mjs). Runs in the shots-* projects of playwright.config.js
@@ -117,7 +117,7 @@ test.describe('shots', { tag: ['@visual'] }, () => {
     await shot(page, testInfo, 'mytasks', 'manual')
   })
 
-  // A row held: its copy follows the pointer, it stays behind faded, and the rows part where it
+  // A row held: its copy follows the pointer, and the rows it passes slide out of the way of where it
   // would land.
   test('mytasks: holding a row', async ({ page, request }, testInfo) => {
     const title = await createTask(request, testInfo, 'held row')
@@ -190,7 +190,7 @@ test.describe('shots', { tag: ['@visual'] }, () => {
   test('mytasks: undo failed toast', async ({ page, request }, testInfo) => {
     const title = await createTask(request, testInfo, 'toast failed shot')
     await openView(page)
-    await page.route(new RegExp('/api/tasks/[^/]+/reopen$'), (route) => route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":{"message":"no"}}' }))
+    await page.route(new RegExp('/api/tasks/[^/]+/reopen(\\?|$)'), (route) => route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":{"message":"no"}}' }))
     await page.getByRole('checkbox', { name: `Complete ${title}` }).click()
     await page.getByRole('button', { name: `Undo completing ${title}` }).click()
     const retry = page.getByRole('button', { name: `Retry reopening ${title}` })
@@ -351,6 +351,41 @@ test.describe('shots', { tag: ['@visual'] }, () => {
       await page.getByRole('textbox', { name: 'New task name' }).fill('Book the van service')
     }
     await shot(page, testInfo, 'mytasks', 'new')
+  })
+
+  // The phone with its on-screen keyboard up (src/keyboard.js): the window is about 400px tall, the
+  // top bar and tab bar are out of the way, and the sheet's Create stays above the keyboard.
+  test('mytasks: new, keyboard open', async ({ page }, testInfo) => {
+    test.skip(!phone(testInfo), 'phone layout only')
+    await openView(page)
+    await page.getByRole('button', { name: 'New task' }).click()
+    const sheet = page.getByRole('dialog', { name: 'New task' })
+    const title = sheet.getByRole('textbox', { name: 'New task name' })
+    await title.fill('Book the van service')
+    await title.focus()
+    await openKeyboard(page)
+    await shot(page, testInfo, 'mytasks', 'new-keyboard')
+  })
+
+  // The task panel with the keyboard up: it starts at the top of the screen, and its header scrolls.
+  test('task panel: keyboard open', async ({ page }, testInfo) => {
+    test.skip(!phone(testInfo), 'phone layout only')
+    await openView(page)
+    await openTask(page, 'Reply to accessibility audit feedback')
+    await page.getByRole('dialog', { name: 'Task details' }).getByRole('textbox', { name: 'Task title' }).focus()
+    await openKeyboard(page)
+    await shot(page, testInfo, 'task', 'panel-keyboard')
+  })
+
+  test('task panel: keyboard open, comment', async ({ page }, testInfo) => {
+    test.skip(!phone(testInfo), 'phone layout only')
+    await openView(page)
+    await openTask(page, 'Reply to accessibility audit feedback')
+    // The task has no comments, so a quiet row opens the box.
+    await page.getByRole('dialog', { name: 'Task details' }).getByRole('button', { name: 'Add a comment' }).click()
+    await expect(page.getByRole('dialog', { name: 'Task details' }).getByRole('textbox', { name: 'Add a comment' })).toBeFocused()
+    await openKeyboard(page)
+    await shot(page, testInfo, 'task', 'panel-keyboard-comment')
   })
 
   // The sheet opened by a share (shareIntake.js): title and notes prefilled from the shared text,
@@ -520,7 +555,11 @@ test.describe('shots', { tag: ['@visual'] }, () => {
     else await page.getByRole('button', { name: /^Due date(: .+)?$/ }).click()
     const due = phone(testInfo) ? scope : page.getByRole('dialog', { name: 'Due date for Book the van service' })
     await due.getByRole('combobox', { name: 'Repeats' }).selectOption('weekly')
-    await expect(due.getByRole('grid').getByRole('button', { name: /, repeats$/ }).first()).toBeVisible()
+    // The 15th of next month, because in a month's last week every repeat after today falls in the
+    // month after, off the calendar on show.
+    await due.getByRole('button', { name: 'Next month' }).click()
+    await due.getByRole('grid').getByRole('button', { name: /\b15, \d{4}/ }).click()
+    await expect(due.getByRole('grid').getByRole('button', { name: /\b22, \d{4}, repeats$/ })).toBeVisible()
     await shot(page, testInfo, 'mytasks', 'new-due-step-repeat')
   })
 
@@ -537,6 +576,10 @@ test.describe('shots', { tag: ['@visual'] }, () => {
     await toggle.click()
     await expect(page.getByRole('button', { name: 'Open Book the accessible taxi', exact: true }).first()).toBeVisible()
     await shot(page, testInfo, 'mytasks', 'subtasks')
+    // The Add subtask row's box open with a name typed: its ring stays off the words.
+    await page.getByRole('button', { name: `Add subtask to ${parentTitle}`, exact: true }).click()
+    await page.getByRole('textbox', { name: `New subtask of ${parentTitle}`, exact: true }).fill('Batteries')
+    await shot(page, testInfo, 'mytasks', 'subtasks-add')
   })
 
   test('mytasks: sort menu', async ({ page }, testInfo) => {
@@ -758,6 +801,19 @@ test.describe('shots', { tag: ['@visual'] }, () => {
     await page.getByRole('button', { name: 'Search tasks' }).click()
     await expect(page.getByRole('dialog', { name: 'Search tasks' })).toBeVisible()
     await shot(page, testInfo, 'search', 'empty')
+  })
+
+  test('search: keyboard open', async ({ page }, testInfo) => {
+    test.skip(!phone(testInfo), 'phone layout only')
+    await openView(page)
+    await page.getByRole('button', { name: 'Search tasks' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Search tasks' })
+    const field = dialog.getByRole('textbox', { name: 'Search tasks' })
+    await field.fill('audit')
+    await field.focus()
+    await expect(dialog.getByRole('button').nth(1)).toBeVisible()
+    await openKeyboard(page)
+    await shot(page, testInfo, 'search', 'keyboard')
   })
 
   test('search: results', async ({ page }, testInfo) => {

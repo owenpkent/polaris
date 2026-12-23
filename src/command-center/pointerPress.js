@@ -7,16 +7,18 @@ import { useEffect, useRef } from 'react'
 // release would land on something else. `clicking` stays true past the release until the click
 // the press makes, since a mouse moves focus on the press and a touch on the tap after the
 // release. A blur while it is true was a click elsewhere, not Tab, Esc, or a script moving focus.
+// `target` is what the last press landed on.
 export function usePointerPress(active = true) {
-  const press = useRef({ held: false, clicking: false })
+  const press = useRef({ held: false, clicking: false, target: null })
   useEffect(() => {
     if (!active) return undefined
     const p = press.current
     let timer = null
-    const down = () => {
+    const down = (e) => {
       clearTimeout(timer)
       p.held = true
       p.clicking = true
+      p.target = e.target
     }
     // A press that makes no click (dragged off what it pressed) stops counting soon after.
     const up = () => {

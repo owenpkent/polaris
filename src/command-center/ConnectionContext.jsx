@@ -30,12 +30,6 @@ function persist(data) {
   }
 }
 
-// scripts/mockup.mjs opens the dashboard with #cc-url=...&cc-token=... so it can connect without a
-// paste. The fragment never reaches a server; it is removed from the address bar right away. Read once
-// at module load: a render-time read would lose it, since StrictMode renders twice and the first
-// render already cleared the fragment.
-const HANDOFF = takeHandoff()
-
 // A handoff may only point the dashboard at the machine it is already talking to. Anyone can put
 // a fragment on a link, and without this a crafted one silently repoints the dashboard at another
 // host, persists it over the saved connection, and keeps sending the owner's edits there until they
@@ -86,6 +80,13 @@ function takeHandoff() {
     return null
   }
 }
+
+// scripts/mockup.mjs opens the dashboard with #cc-url=...&cc-token=... so it can connect without a
+// paste. The fragment never reaches a server; it is removed from the address bar right away. Read once
+// at module load: a render-time read would lose it, since StrictMode renders twice and the first
+// render already cleared the fragment. It stays below LOOPBACK_HOSTS, which it reads: above it, the
+// read throws, and every handoff is refused as if it named another host.
+const HANDOFF = takeHandoff()
 
 export function ConnectionProvider({ children }) {
   const initial = useRef(HANDOFF || loadSaved()).current

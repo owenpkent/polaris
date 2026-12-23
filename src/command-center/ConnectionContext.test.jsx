@@ -61,6 +61,42 @@ describe('isAllowedHandoffUrl', () => {
   })
 })
 
+// The fragment is read as the module loads, so the module is loaded again with one in place.
+describe('the handoff from mockup.mjs', () => {
+  async function openWith(fragment) {
+    vi.resetModules()
+    localStorage.setItem('cc-connection-v1', JSON.stringify({ baseUrl: 'http://127.0.0.1:8788', token: 'old', connected: true }))
+    vi.stubGlobal('fetch', vi.fn(() => new Promise(() => {})))
+    window.history.replaceState(null, '', `/#${new URLSearchParams(fragment)}`)
+    const fresh = await import('./ConnectionContext')
+    let ctx = null
+    const Probe = () => { ctx = fresh.useConnection(); return null }
+    await act(async () => { render(<fresh.ConnectionProvider><Probe /></fresh.ConnectionProvider>) })
+    return ctx
+  }
+
+  afterEach(() => {
+    cleanup()
+    vi.unstubAllGlobals()
+    localStorage.clear()
+    window.history.replaceState(null, '', '/')
+  })
+
+  test('connects to the server it names, over a saved connection, and leaves the address bar', async () => {
+    const ctx = await openWith({ 'cc-url': 'http://127.0.0.1:8790', 'cc-token': 'scratch' })
+    expect(ctx.baseUrl).toBe('http://127.0.0.1:8790')
+    expect(ctx.token).toBe('scratch')
+    expect(window.location.hash).toBe('')
+  })
+
+  test('to another host is refused, and the saved connection stays', async () => {
+    const ctx = await openWith({ 'cc-url': 'https://attacker.example', 'cc-token': 'scratch' })
+    expect(ctx.baseUrl).toBe('http://127.0.0.1:8788')
+    expect(ctx.token).toBe('old')
+    expect(window.location.hash).toBe('')
+  })
+})
+
 describe('ConnectionProvider with no saved connection', () => {
   let ctx = null
   function Probe() {

@@ -184,7 +184,7 @@
    than in the dark theme (see the note there); what separates a card from the
    page here is the 1px ink ring in --shadow-*, not luminance. Every text and accent color is
    re-picked rather than lightened, since a pale accent that reads well on
-   #16181d has no contrast left on white. */
+   #1e2128 has no contrast left on white. */
 :root[data-theme='light'] {
   color-scheme: light;
 
@@ -659,6 +659,9 @@ kbd { color: var(--t1); }
 /* The top bar (TopBar.jsx): 56px of bar, below the status bar inside the Android app, where the
    page runs edge to edge and --safe-top is the bar's height (0 in a browser). */
 .topbar { height: calc(56px + var(--safe-top)); min-height: calc(56px + var(--safe-top)); padding: var(--safe-top) 1rem 0; }
+/* Stuck to the top of the page. While a phone's keyboard is open it is not (the keyboard-open block
+   under .fab below): it scrolls away with the page and the room goes to what is being typed. */
+.topbar { position: sticky; top: 0; z-index: 50; }
 /* At 320px the bar holds the menu button, the title, and up to three icons (update, search,
    theme), and "Checklists" needs every pixel of what is left. The bar's side padding and the gaps
    around the title close up below 360px and are whole from there on, so a phone of an ordinary
@@ -670,6 +673,8 @@ kbd { color: var(--t1); }
 }
 .topbar-actions { display: flex; align-items: center; margin-left: auto; gap: 0.5rem; }
 .app-content { flex: 1; min-width: 0; }
+/* The connect screen's form (NotConnected.jsx). */
+.not-connected { padding-top: 3rem; }
 .app-sidebar {
   position: sticky;
   top: 0;
@@ -983,17 +988,38 @@ kbd { color: var(--t1); }
    subtask row under its parent (.is-nested) has no handle: its name cell spans both columns
    (TaskRow.jsx), so its third cell is the first column and keeps its line. */
 .mytasks-reorderable .mytasks-colhead > :nth-child(3),
-.mytasks-reorderable .mytasks-row:not(.is-nested) > :nth-child(3),
-.reorder-ghost:not(.is-nested) > :nth-child(3) { border-left: none; padding-left: 0; }
+.mytasks-reorderable .mytasks-row:not(.is-nested) > :nth-child(3) { border-left: none; padding-left: 0; }
+/* That would put a subtask's check straight under its parent's, so under the manual sort the name
+   cell of a subtask, and of the Add subtask row, starts --nest-indent further right. */
+.mytasks-reorderable { --nest-indent: 24px; }
+.mytasks-reorderable .mytasks-row.is-nested > .mytasks-name,
+.mytasks-reorderable .add-subtask-row > .mytasks-name { padding-left: var(--nest-indent); }
+@media (max-width: 640px) {
+  .mytasks-reorderable { --nest-indent: 12px; }
+}
 .reorder-handle { color: var(--t3); cursor: grab; touch-action: none; height: var(--row); }
 .reorder-handle:hover:not(:disabled), .reorder-handle:focus-visible { color: var(--t1); }
 body.is-reordering, body.is-reordering .reorder-handle { cursor: grabbing; user-select: none; }
-/* The held row lifts out (useReorderDrag.js): a copy of it (.reorder-ghost), raised one step with
-   a pop shadow and a blue edge, follows the pointer; the row itself stays behind, faded, as the
-   gap it came from; and the rows part where it would land, opening a space its height
-   (--drag-gap, set on the body for the drag) with a dashed outline in it. */
+/* The held row lifts out (useReorderDrag.js): a copy of it (.reorder-ghost) with a pop shadow and a
+   blue edge follows the pointer. The row itself is the empty place it would land in, a dashed
+   outline the height of the row and the subtasks under it (--drag-gap, set on the body for the
+   drag), and the rows it passes slide out of its way (data-reorder-shift), by transforms alone. */
 .mytasks-row { position: relative; }
-.mytasks-row.is-dragging { opacity: 0.35; }
+.mytasks-row.is-dragging { background: transparent; }
+.mytasks-row.is-dragging > *, [data-reorder-held] > * { opacity: 0 !important; }
+.mytasks-row.is-dragging::before {
+  content: '';
+  position: absolute;
+  top: 4px;
+  left: 0;
+  right: 0;
+  height: calc(var(--drag-gap, 100%) - 8px);
+  border: 2px dashed var(--blue);
+  border-radius: var(--radius-sm);
+  background: var(--blue-soft);
+  pointer-events: none;
+}
+[data-reorder-shift] { transition: transform 0.15s cubic-bezier(0.2, 0, 0, 1); }
 .reorder-ghost {
   position: fixed;
   z-index: 1000;
@@ -1002,38 +1028,16 @@ body.is-reordering, body.is-reordering .reorder-handle { cursor: grabbing; user-
   background: var(--bg3);
   border-radius: var(--radius-sm);
   box-shadow: var(--shadow-pop), inset 3px 0 0 var(--blue);
-  transform: scale(1.015);
-  transform-origin: left center;
   cursor: grabbing;
+  will-change: transform;
 }
 .reorder-ghost * { cursor: grabbing; }
-body.is-reordering .mytasks-row { transition: margin 0.12s ease-out, background 0.12s; }
-.mytasks-row.is-drop-before { margin-top: var(--drag-gap, 0px); }
-.mytasks-row.is-drop-after { margin-bottom: var(--drag-gap, 0px); }
-.mytasks-row.is-drop-before::before,
-.mytasks-row.is-drop-after::after {
-  content: '';
-  position: absolute;
-  left: 0;
-  right: 0;
-  height: max(2px, calc(var(--drag-gap, 0px) - 8px));
-  border: 2px dashed var(--blue);
-  border-radius: var(--radius-sm);
-  background: var(--blue-soft);
-  pointer-events: none;
-  z-index: 2;
-}
-.mytasks-row.is-drop-before::before { top: calc(4px - var(--drag-gap, 0px)); }
-.mytasks-row.is-drop-after::after { bottom: calc(4px - var(--drag-gap, 0px)); }
-@media (prefers-reduced-motion: reduce) {
-  body.is-reordering .mytasks-row { transition: none; }
-}
+/* The page scrolls itself to keep the held row still (useReorderDrag.js); the browser's own
+   correction on top would move it twice. */
+body.is-reordering { overflow-anchor: none; }
 /* The row's focus ring is drawn inside its edge, so the last cell keeps its content clear of it. */
 .mytasks-row > :last-child { padding-right: 4px; }
 .mytasks-section + .mytasks-section { padding-top: var(--section-gap); }
-/* Holds the gap a held row opens under a group's last row, so the group's bottom edge moves with
-   it and useReorderDrag.js can read the layout back as it was before the gap. */
-[data-reorder-group] { display: flow-root; }
 .mytasks-section-header {
   display: flex;
   flex-wrap: wrap;
@@ -1095,10 +1099,12 @@ body.is-reordering .mytasks-row { transition: margin 0.12s ease-out, background 
 .add-subtask-btn:hover { background: var(--bg-hover); color: var(--t1); }
 .add-subtask-plus { display: flex; align-items: center; justify-content: center; flex: 0 0 auto; width: var(--target); height: var(--row); color: var(--t3); }
 .add-subtask-btn:hover .add-subtask-plus { color: var(--t1); }
-.add-subtask-row > .mytasks-name > .add-subtask-input { min-width: 0; flex: 1 1 auto; }
-.add-subtask-input:focus-visible { outline-offset: 4px; border-radius: 2px; }
+/* A list's focus rings are drawn inside (.mytasks-list :focus-visible), so the box reaches 6px past
+   its words at each end to keep the ring off them. The margins take that back, so the words still
+   start where a subtask's name starts. */
+.add-subtask-row > .mytasks-name > .add-subtask-input { min-width: 0; flex: 1 1 auto; margin: 0 -6px; padding: 0 6px; }
 @media (max-width: 640px) {
-  .add-subtask-btn, .add-subtask-input { font-size: 0.9375rem; }
+  .add-subtask-btn, .add-subtask-row .add-subtask-input { font-size: 0.9375rem; }
 }
 
 /* A row's name cell (TaskRow.jsx): the name, which is shortened when it must be, then Waiting
@@ -1155,13 +1161,21 @@ body.is-reordering .mytasks-row { transition: margin 0.12s ease-out, background 
 /* What follows the name: Waiting and the subtask count, which never shrink. */
 .mytasks-name-meta { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
 /* A name column too narrow for the name, Waiting, the count, and the panel button side by side
-   (a narrow window, or an open panel): what follows the name wraps under it. */
+   (a narrow window, or a column made narrow): what follows the name wraps under it, and Waiting
+   under the count when the two do not fit on a line. The room is the body's, after a subtask's
+   check and indent, so a deeper row wraps sooner. In a body too narrow for Waiting (the
+   third level, in the narrowest column) the pill gives up some of its padding, never the indent,
+   which the Add subtask row shares. */
 @media (min-width: 641px) {
   /* Above 640px the name takes all the room its cell has, so a click anywhere between the check
      and Waiting, the count, or the panel button edits it, not only a click on its words. */
   .mytasks-title { flex: 1 1 auto; }
   @container (max-width: 260px) {
-    .mytasks-name-body { flex-wrap: wrap; }
+    .mytasks-name-grid { display: flex; flex: 1 1 auto; flex-wrap: wrap; align-items: center; column-gap: 6px; min-width: 0; }
+    .mytasks-name-grid > .mytasks-name-meta { flex: 0 1 auto; flex-wrap: wrap; min-width: 0; }
+  }
+  @container (max-width: 60px) {
+    .mytasks-name-meta > .waiting-chip { padding-inline: 4px; }
   }
 }
 /* On a phone the name cell holds the name, which wraps to as many lines as it needs and is never
@@ -1223,7 +1237,7 @@ body.is-reordering .mytasks-row { transition: margin 0.12s ease-out, background 
   }
   .mytasks-grid.mytasks-row > .mytasks-open { align-self: start; }
   /* A subtask row under the manual sort has no handle, so its name spans two columns: so does its date. */
-  .mytasks-reorderable .mytasks-row.is-nested > .due-cell { grid-column: 2 / span 2; }
+  .mytasks-reorderable .mytasks-row.is-nested > .due-cell { grid-column: 2 / span 2; padding-left: var(--nest-indent); }
 }
 /* The column header, stuck under the top bar. A phone has no column header: its columns are
    fixed (the check, the name, its date, and the panel button), and Sort lives in the toolbar. */
@@ -1665,6 +1679,9 @@ body.is-reordering .mytasks-row { transition: margin 0.12s ease-out, background 
    unchanged, so Close still comes last in the tab cycle. The row bleeds over the panel's 28px side
    padding so its background covers what scrolls under it, and draws its bottom line only once
    something has (`is-scrolled`). */
+/* A control scrolled to clears the stuck header, whose height TaskDetailPanel.jsx measures into
+   --task-header (it wraps to two rows at 320px); 64px is its height on one row. */
+.task-panel { top: calc(56px + var(--safe-top)); scroll-padding-top: calc(var(--task-header, 64px) + 8px); }
 .task-panel-header {
   position: sticky;
   top: 0;
@@ -2336,6 +2353,95 @@ body.is-reordering .mytasks-row { transition: margin 0.12s ease-out, background 
   html[data-keyboard='open'] .bottom-nav,
   html[data-keyboard='open'] .fab { display: none; }
   html[data-keyboard='open'] .inline-add-row { scroll-margin-bottom: 16px; }
+
+  /* The rest of the keyboard-open layout (docs/phone-keyboard-and-system-bars.md). With about 400px
+     left above the keyboard, everything above it belongs to what is being typed: bars that stick
+     stop sticking and scroll with the page, layers grow to the full height, and the room kept for
+     bars that are not there is given back. Nothing here applies with the keyboard closed. */
+  /* Scrolled-to content needs no room for a stuck top bar or the hidden tab bar; --safe-top still
+     keeps it clear of the status bar the Android app draws over the page. */
+  html[data-keyboard='open'] { scroll-padding-top: calc(var(--safe-top) + 8px); scroll-padding-bottom: 16px; }
+  /* The top bar takes the same room in the page and scrolls away with it. */
+  html[data-keyboard='open'] .topbar { position: static; }
+  /* In the Android app on a current WebView the page runs under the status bar, and the top bar's
+     own --safe-top padding is what backs its icons. With the bar scrolled away, a strip of the same
+     height and colour stays at the very top, above every layer (the highest is the search, 400).
+     --safe-top is 0 in a browser, so there it has no height. */
+  html[data-keyboard='open'] body::before {
+    content: '';
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: var(--safe-top);
+    background: var(--bg2);
+    z-index: 500;
+    pointer-events: none;
+  }
+  /* The task panel starts at the top of the screen, over the top bar, and its header (Mark
+     complete, Close) scrolls with it instead of staying stuck. It stays positioned, so Close keeps
+     its place at the header's corner. */
+  html[data-keyboard='open'] .task-panel,
+  html[data-keyboard='open'] .chat-panel { top: var(--safe-top); }
+  /* The room at the bottom is for the focused field's ring. With none, the WebView's own scroll to
+     a field cut off by the keyboard stops a pixel short, and the field's bottom edge stays hidden. */
+  html[data-keyboard='open'] .task-panel { scroll-padding-top: 8px; scroll-padding-bottom: 8px; }
+  html[data-keyboard='open'] .task-panel-header { position: relative; }
+  /* A sheet may use all the height under the status bar, and gives back some of its top room. */
+  html[data-keyboard='open'] .sheet,
+  html[data-keyboard='open'] .sheet.due-sheet { max-height: calc(100vh - var(--safe-top)); }
+  html[data-keyboard='open'] .sheet:not(.due-sheet) { padding-top: 12px; }
+  html[data-keyboard='open'] .sheet-header { margin-bottom: 8px; }
+  /* Toasts sit above the tab bar and left of the New task button, neither of which is there. */
+  html[data-keyboard='open'] .undo-toast-region { right: 16px; bottom: 16px; }
+  /* A dialog gets the height there is, and less padding around its words. */
+  html[data-keyboard='open'] .modal { max-height: 100%; padding: 1rem; }
+  html[data-keyboard='open'] .not-connected { padding-top: 0.5rem; }
+  html[data-keyboard='open'] .search-backdrop { padding-top: calc(0.5rem + var(--safe-top)); }
+}
+
+/* Pull to refresh chip (src/command-center/PullToRefresh.jsx, the Android app only). It sits under
+   the top bar (z-index 50), so at rest it is tucked behind it, and slides down with the finger.
+   Under the toast (50) and every dialog, sheet and drawer (100 and up). It is
+   decoration: no pointer, and the words for a screen reader are in a live region beside it. */
+.pull-refresh {
+  position: fixed;
+  top: calc(56px + var(--safe-top));
+  left: 50%;
+  z-index: 45;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  margin-left: -20px;
+  border-radius: 50%;
+  background: var(--bg3);
+  color: var(--t2);
+  border: 1px solid var(--bd-surface);
+  box-shadow: var(--shadow-pop);
+  pointer-events: none;
+  opacity: var(--pull-opacity, 0);
+  transform: translateY(calc(var(--pull, 0px) - 48px));
+}
+.pull-refresh svg { transform: rotate(var(--pull-turn, 0deg)); }
+/* Following the finger takes no transition; letting go, and the refresh, do. */
+.pull-refresh[data-state='idle'],
+.pull-refresh[data-state='refreshing'] { transition: transform 160ms ease-out, opacity 160ms ease-out; }
+.pull-refresh[data-state='armed'],
+.pull-refresh[data-state='refreshing'] { color: var(--blue); border-color: var(--blue); }
+.pull-refresh[data-state='refreshing'] svg { animation: pull-refresh-spin 800ms linear infinite; }
+@keyframes pull-refresh-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+  /* No slide and no spin: the chip just appears in place while a pull or a refresh is under way. */
+  .pull-refresh { transform: translateY(8px); opacity: 1; transition: none; }
+  .pull-refresh[data-state='idle'] { opacity: 0; transition: none; }
+  .pull-refresh svg { transform: none; }
+  .pull-refresh[data-state='refreshing'] svg { animation: none; }
 }
 
 /* Completed toast (src/UndoToast.jsx). Centred near the bottom on a desktop; under 640px it sits
@@ -2514,6 +2620,36 @@ body.is-reordering .mytasks-row { transition: margin 0.12s ease-out, background 
 }
 .sheet-actions { display: flex; gap: 10px; margin-top: 4px; }
 .sheet-actions .btn { flex: 1 1 0; justify-content: center; }
+/* The New task sheet's Cancel and Create (NewTaskSheet.jsx) stick to the bottom of the sheet while
+   its fields scroll, so Create is always in reach, above the on-screen keyboard too. It follows
+   .add-due-foot below: a top line and the sheet's own background, so nothing shows through. The
+   sheet gives up its bottom padding (.sheet-has-foot) and the foot carries it, safe area included,
+   so nothing is padded twice. The date step has its own stuck foot and does not use this. */
+.sheet.sheet-has-foot { padding-bottom: 0; }
+.sheet-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  margin: 4px -20px 0;
+  padding: 12px 20px 20px;
+  border-top: 1px solid var(--bd);
+  background: var(--bg2);
+}
+/* The foot holds an error line over the buttons when a create is refused, so the reason is never
+   below the fold. The words wrap and are never shortened; a very long message scrolls inside its
+   own box (40vh at most) so the buttons stay on the sheet. */
+.sheet-foot .sheet-error { margin: 0; max-height: 40vh; overflow-y: auto; overflow-wrap: anywhere; }
+/* It takes focus (NewTaskSheet.jsx) only when it scrolls, so a keyboard reads the rest; it touches
+   the foot's edges, so its ring is drawn inside. */
+.sheet-foot .sheet-error:focus-visible { outline-offset: -2px; }
+.sheet-foot .sheet-actions { margin-top: 0; }
+/* A field or a button scrolled into view by focus stops clear of the foot: its height, measured into
+   --sheet-foot by NewTaskSheet.jsx (error line included, and 4px for a ring); 80px is 12px, a 44px
+   button, 20px, and a ring before it is measured. */
+.sheet-has-foot > :not(.sheet-foot) :is(input, textarea, select, button) { scroll-margin-bottom: var(--sheet-foot, 80px); }
 .sheet-error { margin: 0 0 12px; font-size: 0.875rem; color: var(--red); }
 
 /* "When is it due?" (AddDuePanel.jsx): the step after a new task's title, in a popover on a
@@ -2888,6 +3024,16 @@ body.is-reordering .mytasks-row { transition: margin 0.12s ease-out, background 
   /* The sheet's 20px sides and 1px borders leave 278px at 320px wide; the month reaches into
      them for the 308px seven 44px days need. */
   .sheet-cal .cal { margin: 0 -15px; }
+  .sheet-foot { padding-bottom: calc(20px + env(safe-area-inset-bottom)); }
+  .sheet-has-foot > :not(.sheet-foot) :is(input, textarea, select, button) { scroll-margin-bottom: var(--sheet-foot, calc(80px + env(safe-area-inset-bottom))); }
+  /* With the keyboard up there is no navigation bar under the sheet, so the foot is tighter. */
+  html[data-keyboard='open'] .sheet-foot { padding-bottom: 12px; }
+  /* A long refusal stays while the owner goes back to fix a field, so it may take only what is left
+     of a short screen once the tallest field shows whole: 80px of notes and its ring (4px each
+     side), and the rest of the foot (79px: line, padding, gap, and a 44px button), 8px spare. It
+     keeps a line and a half whatever is left, and scrolls inside its box as before. */
+  html[data-keyboard='open'] .sheet-foot .sheet-error { max-height: min(40vh, max(32px, calc(100vh - var(--safe-top) - 175px))); }
+  html[data-keyboard='open'] .sheet-has-foot > :not(.sheet-foot) :is(input, textarea, select, button) { scroll-margin-bottom: var(--sheet-foot, 72px); }
 }
 
 @media (prefers-reduced-motion: reduce) {

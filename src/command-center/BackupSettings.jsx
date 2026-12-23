@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Copy, Lock, LockOpen, Play, ShieldCheck } from 'lucide-react'
 import { useConnection } from './ConnectionContext'
 import { useOffline } from './offlineStatus'
+import { useRefreshSignal } from './reconnect'
 import { ConfirmButton, ErrorBanner, Notice } from './shared'
 
 // 18 random bytes are 144 bits. Made here, in the browser, which has to show it to the owner anyway:
@@ -152,16 +153,44 @@ export default function BackupSettings() {
   const [message, setMessage] = useState(null)
   const openButton = useRef(null)
 
+  // A load that started before a change here and answers after it carries the state from before
+  // the change. Every change bumps this when it starts and again when it succeeds, and a load
+  // that finds it moved (or the card gone) drops both its answer and its error.
+  const generation = useRef(0)
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
+
+  // The client now in use. A load answers only to the client it started with: one from a server
+  // the owner has since left must not replace the new server's state.
+  const apiRef = useRef(api)
+  apiRef.current = api
+
   const load = useCallback(async () => {
+    const started = generation.current
+    const current = () => mounted.current && generation.current === started && apiRef.current === api
     try {
-      setState(await api.getBackup())
+      const next = await api.getBackup()
+      if (!current()) return
+      setState(next)
       setError(null)
     } catch (err) {
-      setError(err.message)
+      if (current()) setError(err.message)
     }
   }, [api])
 
   useEffect(() => { if (connected) load() }, [connected, load])
+
+  // A pull to refresh, or the server coming back, loads again. Not while something here is being
+  // sent (the answer to that is the newer word). The passphrase form keeps its own state, which a
+  // load never touches, and no loading state is shown over what the card already has.
+  const busyRef = useRef(null)
+  busyRef.current = busy
+  useRefreshSignal(() => {
+    if (connected && !busyRef.current) load()
+  })
 
   // Back up now answers at once and the job runs behind it: look again while it is running.
   const running = Boolean(state?.job?.running)
@@ -184,11 +213,13 @@ export default function BackupSettings() {
   if (!connected) return null
 
   async function run(name, action, done) {
+    generation.current += 1
     setBusy(name)
     setError(null)
     setMessage(null)
     try {
       const result = await action()
+      generation.current += 1
       if (done) done(result)
     } catch (err) {
       setError(err.message)

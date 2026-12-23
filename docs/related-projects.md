@@ -8,7 +8,7 @@ How to read an entry:
 - **Gap** means Polaris does not do this and could.
 - **Owner's call** means the idea touches a rule under "When to ask" in CLAUDE.md, so it is listed for a decision, not as a recommendation.
 
-Every repository below was confirmed to exist and to be active in 2026 unless the entry says otherwise. "Not read in full" means only the README or a summary was read, so check the source before borrowing. Nothing here has been built.
+Every repository below was confirmed to exist and to be active in 2026 unless the entry says otherwise. "Not read in full" means only the README or a summary was read, so check the source before borrowing. Items 1 and 2 of the shortlist have been built since.
 
 ## Shortlist
 
@@ -16,8 +16,8 @@ The eight most useful things found, best first.
 
 | # | Idea | From | Polaris today |
 |---|---|---|---|
-| 1 | Test every small pattern and input up to a bound, next to the random fuzzing | RE2 | Gap. The two matcher bugs fixed in #191 were found by the nightly random fuzzing; a bounded sweep finds both in about a second, and could run on every push |
-| 2 | Stamp offline edits in the server's time | Actual Budget, by contrast | Gap. The outbox merge orders edits by the device's own clock, clamped to now, so a phone whose clock runs behind loses to an older edit. Actual's hybrid logical clock looked like the remedy and is not: it never corrects the difference between two clocks. See docs/offline-clock-proposal.md (#194) |
+| 1 | Test every small pattern and input up to a bound, next to the random fuzzing | RE2 | Have it, since #193 (automation/pattern.sweep.test.ts, on every push). The two matcher bugs fixed in #191 were found by the nightly random fuzzing, on the nights chance led it there |
+| 2 | Stamp offline edits in the server's time | Actual Budget, by contrast | Have it, since #195. The outbox used to stamp edits with the device's own clock, so a phone whose clock ran behind lost to an older edit. Actual's hybrid logical clock looked like the remedy and is not: it never corrects the difference between two clocks. See docs/offline-clock-proposal.md |
 | 3 | Written failure cases of merging per field | Super Productivity | Have it. Their two design notes are a checklist to read our merge against |
 | 4 | Confirm the Tailscale login with a WhoIs lookup, not the header alone | None found. golink does a lookup, but only to grant admin rights; it never checks the login against it | Gap. Polaris checks loopback peer, the header, and the origin of a write, and does no lookup |
 | 5 | Model-based tests: a plain object as the model, the real Store beside it | fast-check | Gap. No test uses `fc.commands` yet; the outbox merge is the natural first target |
@@ -37,7 +37,7 @@ The eight most useful things found, best first.
 
 - [timestamp.ts](https://github.com/actualbudget/actual/blob/master/packages/crdt/src/crdt/timestamp.ts): the clock itself, with a node id and a limit on drift.
 - [The sync folder](https://github.com/actualbudget/actual/tree/master/packages/loot-core/src/server/sync): applying, deduplicating, and holding messages.
-- Polaris: **Gap**, item 2 of the shortlist, but this clock is not the fix. It keeps one device's stamps in order and refuses to sync when two clocks are more than five minutes apart; it does not correct a clock that is wrong. docs/offline-clock-proposal.md (#194) works this through and proposes that a device learn the server's time.
+- Polaris: **Have it**, item 2 of the shortlist, by other means. This clock keeps one device's stamps in order and refuses to sync when two clocks are more than five minutes apart; it does not correct a clock that is wrong. Polaris has each device learn the server's time instead (docs/offline-clock-proposal.md).
 
 **[TaskChampion](https://github.com/GothenburgBitFactory/taskchampion)** (MIT). The sync core of Taskwarrior.
 
@@ -159,12 +159,12 @@ Checked and left out: PocketBase (a comparison point only). Not verified: Home A
 **[RE2](https://github.com/google/re2)** (BSD-3-Clause).
 
 - [exhaustive_tester.cc](https://github.com/google/re2/blob/main/re2/testing/exhaustive_tester.cc): generates every pattern and every input within small bounds and checks that all its engines agree.
-- Polaris: **Gap**, item 1 of the shortlist. automation/pattern.ts has random differential fuzzing and no bounded sweep.
+- Polaris: **Have it**, item 1 of the shortlist: automation/pattern.sweep.test.ts, next to the random differential fuzzing.
 
 **[re2js](https://github.com/le0pard/re2js)** (MIT). A JavaScript port of RE2.
 
 - One differential fuzzer per pair of engines, each with a written list of intended differences, and refused syntax tested as an error.
-- Polaris: **Have it** in part (one fuzzer against RegExp, refusals tested). The written list of intended differences is the piece to copy.
+- Polaris: **Have it** in part (one fuzzer and one sweep against RegExp, refusals tested). The written list of intended differences is the piece to copy.
 
 **[fast-check, model-based testing](https://fast-check.dev/docs/advanced/model-based-testing/)** (MIT).
 
@@ -183,4 +183,4 @@ Checked and left out: PocketBase (a comparison point only). Not verified: Home A
 
 **Is Jazzer.js safe to depend on?** [The repository](https://github.com/CodeIntelligenceTesting/jazzer.js) (Apache-2.0) is maintained: version 4.0.0 came out in April 2026 after a gap of two and a half years, and work continues. It is small and driven by one company. Acceptable while it stays a nightly, development-only tool; no recommended replacement was found.
 
-Checked and left out: Lost Pixel (archived in April 2026), dnd-kit (only matters if dragging is added). Not verified: GOV.UK frontend, Primer's target-size page. Nothing was found on software made for dwell clicking or on-screen keyboards.
+Checked and left out: Lost Pixel (archived in April 2026), dnd-kit (dragging in My tasks is our own code, useReorderDrag.js). Not verified: GOV.UK frontend, Primer's target-size page. Nothing was found on software made for dwell clicking or on-screen keyboards.

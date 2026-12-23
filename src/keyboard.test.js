@@ -1,5 +1,5 @@
 import { describe, test, expect, beforeEach, afterEach, vi } from 'vitest'
-import { KEYBOARD_MIN_PX, SETTLE_MS, SHOW_DELAY_MS, isTextEntry, keyboardLooksOpen, showFocusedBox, visibleHeight, watchKeyboard } from './keyboard'
+import { KEYBOARD_MIN_PX, SETTLE_MS, SHOW_DELAY_MS, isTextEntry, keepFocusedBoxClear, keyboardLooksOpen, showFocusedBox, visibleHeight, watchKeyboard } from './keyboard'
 
 // jsdom has no visualViewport, so each test puts in one it can resize and zoom.
 let viewport
@@ -236,7 +236,8 @@ describe('watchKeyboard', () => {
     resizeViewport(860)
     vi.advanceTimersByTime(SETTLE_MS * 3)
     expect(isOpen()).toBe(false)
-    expect(input.scrollIntoView).not.toHaveBeenCalled()
+    // Not the look at a box left cut off; only the one for the keyboard going away with focus kept.
+    expect(input.scrollIntoView).toHaveBeenCalledTimes(1)
   })
 
   test('nor when it went away part of the way through the wait', () => {
@@ -250,6 +251,7 @@ describe('watchKeyboard', () => {
     resizeViewport(860)
     vi.advanceTimersByTime(SETTLE_MS * 3)
     expect(isOpen()).toBe(false)
+    // Below the page's whole height, so wholly out of sight: the close does not bring it back.
     expect(input.scrollIntoView).not.toHaveBeenCalled()
   })
 
@@ -284,6 +286,109 @@ describe('watchKeyboard', () => {
     vi.advanceTimersByTime(SETTLE_MS * 3)
     expect(input.scrollIntoView).not.toHaveBeenCalled()
     expect(button.scrollIntoView).not.toHaveBeenCalled()
+  })
+
+  test('the keyboard going away with a field still focused scrolls that field just clear, once, after the mark is gone', () => {
+    stop = watchKeyboard()
+    const input = placedField({ top: 200 })
+    let markedWhenScrolled
+    input.scrollIntoView = vi.fn(() => { markedWhenScrolled = isOpen() })
+    input.focus()
+    resizeViewport(317)
+    vi.advanceTimersByTime(SETTLE_MS * 2)
+    expect(input.scrollIntoView).not.toHaveBeenCalled()
+    resizeViewport(860)
+    expect(input.scrollIntoView).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(SHOW_DELAY_MS)
+    expect(isOpen()).toBe(false)
+    expect(input.scrollIntoView).toHaveBeenCalledTimes(1)
+    expect(input.scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' })
+    expect(markedWhenScrolled).toBe(false)
+    vi.advanceTimersByTime(SETTLE_MS * 3)
+    expect(input.scrollIntoView).toHaveBeenCalledTimes(1)
+  })
+
+  test('the keyboard going away with no field focused scrolls nothing', () => {
+    stop = watchKeyboard()
+    document.body.innerHTML = '<input><button>Done</button>'
+    const input = document.querySelector('input')
+    const button = document.querySelector('button')
+    input.scrollIntoView = vi.fn()
+    button.scrollIntoView = vi.fn()
+    input.focus()
+    resizeViewport(317)
+    input.blur()
+    resizeViewport(860)
+    vi.advanceTimersByTime(SETTLE_MS * 3)
+    expect(isOpen()).toBe(false)
+    expect(input.scrollIntoView).not.toHaveBeenCalled()
+    expect(button.scrollIntoView).not.toHaveBeenCalled()
+  })
+
+  test('an ordinary change of height with the keyboard never open scrolls nothing', () => {
+    stop = watchKeyboard()
+    const input = placedField({ top: 200 })
+    input.focus()
+    // An address bar coming and going, nowhere near a keyboard's height.
+    resizeViewport(804)
+    resizeViewport(860)
+    resizeViewport(804)
+    vi.advanceTimersByTime(SETTLE_MS * 3)
+    expect(isOpen()).toBe(false)
+    expect(input.scrollIntoView).not.toHaveBeenCalled()
+  })
+
+  test('keepFocusedBoxClear looks at a focused text field only', () => {
+    expect(keepFocusedBoxClear()).toBe(false)
+    const input = placedField({ top: 200 })
+    input.focus()
+    expect(keepFocusedBoxClear()).toBe(true)
+    expect(input.scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' })
+    document.body.innerHTML = '<button>Go</button>'
+    const button = document.querySelector('button')
+    button.scrollIntoView = vi.fn()
+    button.focus()
+    expect(keepFocusedBoxClear()).toBe(false)
+    expect(button.scrollIntoView).not.toHaveBeenCalled()
+  })
+
+  test('a focused field the owner has scrolled wholly out of sight is not dragged back when the keyboard goes', () => {
+    const above = placedField({ top: -1500 })
+    above.focus()
+    expect(keepFocusedBoxClear()).toBe(false)
+    expect(above.scrollIntoView).not.toHaveBeenCalled()
+
+    const below = placedField({ top: 2000 })
+    below.focus()
+    expect(keepFocusedBoxClear()).toBe(false)
+    expect(below.scrollIntoView).not.toHaveBeenCalled()
+
+    // Under the sticky header counts as in view: that is the case this call is for.
+    const underHeader = placedField({ top: -20 })
+    underHeader.focus()
+    expect(keepFocusedBoxClear()).toBe(true)
+    expect(underHeader.scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' })
+  })
+
+  test('a field above the top edge of its scrolling box is left alone, one inside the box is still scrolled clear', () => {
+    document.body.innerHTML = '<div id="panel" style="overflow-y: auto"><input></div>'
+    const panel = document.getElementById('panel')
+    const input = panel.querySelector('input')
+    panel.getBoundingClientRect = () => rectAt(56, 700)
+    Object.defineProperty(panel, 'scrollHeight', { configurable: true, value: 3000 })
+    Object.defineProperty(panel, 'clientHeight', { configurable: true, value: 700 })
+    input.scrollIntoView = vi.fn()
+
+    // Bottom at 48, the panel starts at 56: inside the window, outside the box.
+    input.getBoundingClientRect = () => rectAt(4, 44)
+    input.focus()
+    expect(keepFocusedBoxClear()).toBe(false)
+    expect(input.scrollIntoView).not.toHaveBeenCalled()
+
+    // Inside the box, under where the sticky header sits: still scrolled clear.
+    input.getBoundingClientRect = () => rectAt(60, 44)
+    expect(keepFocusedBoxClear()).toBe(true)
+    expect(input.scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' })
   })
 
   test('stopping drops the look that was still to come', () => {
