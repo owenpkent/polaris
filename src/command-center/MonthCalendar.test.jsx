@@ -4,7 +4,8 @@ import MonthCalendar from './MonthCalendar'
 
 afterEach(cleanup)
 
-const days = () => Array.from(document.querySelectorAll('[data-date]'))
+const days = () => Array.from(document.querySelectorAll('[data-date]:not([data-outside])'))
+const outside = () => Array.from(document.querySelectorAll('[data-date][data-outside]')).map((b) => b.dataset.date)
 const dayButton = (iso) => document.querySelector(`[data-date="${iso}"]`)
 
 function setup(props = {}) {
@@ -24,6 +25,61 @@ describe('MonthCalendar', () => {
     setup({ value: null, today: '2026-11-03' })
     expect(screen.getByRole('heading', { name: 'November 2026' })).toBeTruthy()
     expect(days()).toHaveLength(30)
+  })
+
+  test('fills the last week with the first days of the next month', () => {
+    setup({ value: null, today: '2026-11-03' })
+    // November 2026 ends on a Monday, so the row runs on to Sunday 6 December.
+    expect(outside()).toEqual(['2026-12-01', '2026-12-02', '2026-12-03', '2026-12-04', '2026-12-05', '2026-12-06'])
+    const rows = Array.from(document.querySelectorAll('tbody tr'))
+    expect(rows.at(-1).querySelectorAll('button')).toHaveLength(7)
+    expect(dayButton('2026-12-01').tabIndex).toBe(-1)
+  })
+
+  test('a month ending on a Sunday adds no days', () => {
+    setup({ value: '2026-05-10' })
+    expect(outside()).toEqual([])
+  })
+
+  test('clicking a next-month day picks it', () => {
+    const onPick = setup()
+    fireEvent.click(dayButton('2026-11-01'))
+    expect(onPick).toHaveBeenCalledWith('2026-11-01')
+  })
+
+  // October 2026 with 1 November, in its last week, chosen from it.
+  function pickNovemberFirst() {
+    const props = { today: '2026-10-17', onPick: vi.fn() }
+    const { rerender } = render(<MonthCalendar value="2026-10-14" {...props} />)
+    rerender(<MonthCalendar value="2026-11-01" {...props} />)
+    return (value) => rerender(<MonthCalendar value={value} {...props} />)
+  }
+
+  test('a value already on show in the last week leaves the month where it is', () => {
+    const choose = pickNovemberFirst()
+    expect(screen.getByRole('heading', { name: 'October 2026' })).toBeTruthy()
+    expect(dayButton('2026-11-01').getAttribute('aria-pressed')).toBe('true')
+    expect(dayButton('2026-11-01').tabIndex).toBe(0)
+    choose('2026-11-02')
+    expect(screen.getByRole('heading', { name: 'November 2026' })).toBeTruthy()
+  })
+
+  test('from a next-month day chosen there, the month buttons move one month from the one shown', () => {
+    pickNovemberFirst()
+    fireEvent.click(screen.getByRole('button', { name: 'Next month' }))
+    expect(screen.getByRole('heading', { name: 'November 2026' })).toBeTruthy()
+    cleanup()
+    pickNovemberFirst()
+    fireEvent.click(screen.getByRole('button', { name: 'Previous month' }))
+    expect(screen.getByRole('heading', { name: 'September 2026' })).toBeTruthy()
+  })
+
+  test('from a next-month day chosen there, the arrow keys go on from that day', () => {
+    pickNovemberFirst()
+    dayButton('2026-11-01').focus()
+    fireEvent.keyDown(dayButton('2026-11-01'), { key: 'ArrowRight' })
+    expect(screen.getByRole('heading', { name: 'November 2026' })).toBeTruthy()
+    expect(document.activeElement).toBe(dayButton('2026-11-02'))
   })
 
   test('marks the value pressed and today as the current date', () => {

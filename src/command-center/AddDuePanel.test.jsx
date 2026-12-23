@@ -58,3 +58,25 @@ describe('AddDuePanel leaving', () => {
     expect(onLeave).not.toHaveBeenCalled()
   })
 })
+
+// The calendar's last week runs on into the next month. A second pick of the selected day submits,
+// so the day under the pointer must stay where it is after the first one.
+describe('AddDuePanel picking a next-month day in the last week', () => {
+  const cell = (row, column) => document.querySelectorAll('tbody tr')[row].querySelectorAll('td')[column].querySelector('button')
+
+  test('two clicks on the same spot submit that day once', () => {
+    const onPick = vi.fn()
+    render(<AddDuePanel dueAt="2026-06-14" onPick={onPick} />)
+    const first = cell(4, 2)
+    expect(first.dataset.date).toBe('2026-07-01')
+    first.focus()
+    fireEvent.click(first)
+    expect(onPick).not.toHaveBeenCalled()
+    expect(cell(4, 2)).toBe(first)
+    expect(first.getAttribute('aria-pressed')).toBe('true')
+    expect(document.activeElement).toBe(first)
+    fireEvent.click(cell(4, 2))
+    expect(onPick).toHaveBeenCalledTimes(1)
+    expect(onPick).toHaveBeenCalledWith('2026-07-01', { recurrence: '', customRepeat: false })
+  })
+})
