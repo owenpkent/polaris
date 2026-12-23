@@ -703,16 +703,18 @@ test.describe('nothing is cut off', { tag: ['@a11y', '@all-widths'] }, () => {
     await expectNothingCutOff(page)
   })
 
-  // The top bar with every icon it can hold, on each view: the title must still show whole.
-  test('the top bar with the update icon and Search, on every view', async ({ page }) => {
-    await fakeUpdate(page)
-    for (const view of VIEWS) {
+  // The top bar with every icon it can hold, on each view: the title must still show whole. One test
+  // a view, because opening all of them in one took 19 to 23 of a test's 30 seconds on a CI runner
+  // and ran out of time on a slow one.
+  for (const view of VIEWS) {
+    test(`the top bar with the update icon and Search, on ${view.label}`, async ({ page }) => {
+      await fakeUpdate(page)
       await openView(page, view.id)
       await expect(page.getByRole('button', { name: 'Update available' })).toBeVisible()
       await expect(page.getByRole('button', { name: 'Search tasks' })).toBeVisible()
-      expect(await clippedContent(page, page.getByRole('banner')), view.label).toEqual([])
-    }
-  })
+      expect(await clippedContent(page, page.getByRole('banner'))).toEqual([])
+    })
+  }
 
   // The search dialog empty, with nothing found, and with results that include a title with no
   // place to break and a very long one, which wrap inside their rows.
