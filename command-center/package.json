@@ -22,15 +22,15 @@
     "fuzz:seeds": "node fuzz/make-seeds.mjs"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "rrule": "^2.8.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@jazzer.js/core": "^4.0.0",
-    "@types/node": "^26.6.6",
+    "@types/node": "^26.6.12",
     "fast-check": "^4.10.2",
-    "typescript": "^7.0.2"
+    "typescript": "^7.1.2"
   },
   "overrides": {
     "tar": "^8.0.5"
