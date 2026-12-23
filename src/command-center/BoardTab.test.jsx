@@ -1,6 +1,7 @@
 import { describe, test, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import BoardTab from './BoardTab'
+import { completeExitDelay } from './CompleteBurst'
 import UndoToast from '../UndoToast'
 import { resetUndoToast } from './undoToast'
 
@@ -375,8 +376,12 @@ describe('BoardTab', () => {
       : { project: project(), sections: SECTIONS, tasks: boardTasks() }))
   }
 
+  test('a completion here has no exit delay, so its refetch cannot reach a later test', () => {
+    expect(completeExitDelay()).toBe(0)
+  })
+
   // Lets the continuation after a resolved request run to its end (its awaits and the zero exit
-  // delay jsdom gives a completion), so what it did, or did not, is on screen.
+  // delay the test setup gives a completion), so what it did, or did not, is on screen.
   const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 20)))
 
   test('a completion that finishes after a switch to another project does not bring the old board back', async () => {

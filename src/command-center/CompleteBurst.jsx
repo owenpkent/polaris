@@ -5,7 +5,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 export const COMPLETE_EXIT_MS = 700
 
 // The wait before a completed row leaves the list: none when the owner asked for reduced motion,
-// and none without matchMedia (jsdom), where no animation runs to wait for.
+// and none without matchMedia (the tests, src/setupTests.js), where no animation runs to wait for.
 export function completeExitDelay() {
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return 0
   return window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : COMPLETE_EXIT_MS

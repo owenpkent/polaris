@@ -3,3 +3,8 @@
 import { configure } from '@testing-library/react'
 
 configure({ asyncUtilTimeout: 5000 })
+
+// jsdom has window.matchMedia since 31.1.0. With it a completed task waits out its 700ms exit
+// animation (completeExitDelay in CompleteBurst.jsx), long enough for its refetch to land in a
+// later test. Every suite starts without it, and one that needs it puts in a stub.
+delete globalThis.matchMedia

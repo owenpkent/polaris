@@ -1,6 +1,7 @@
 import { describe, test, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import MyTasksTab from './MyTasksTab'
+import { completeExitDelay } from './CompleteBurst'
 import { BREAKPOINT_QUERIES } from './columnsState'
 import { formatLongDate, getDueBounds } from './dueDates'
 import UndoToast from '../UndoToast'
@@ -16,15 +17,17 @@ vi.mock('./useEvents', () => ({ useEventRefresh: (cb) => { refreshFromEvents = c
 
 const PHONE_QUERIES = Object.values(BREAKPOINT_QUERIES)
 
-// jsdom has no window.matchMedia. This stub reports every breakpoint from one width and lets a
-// test change that width and fire the change listeners, like a phone turned to landscape.
+// The test setup leaves no window.matchMedia. This stub reports every breakpoint from one width
+// and lets a test change that width and fire the change listeners, like a phone turned to
+// landscape. It asks for reduced motion, so a completion has no exit animation to wait out and
+// its refetch cannot land in a later test.
 function stubMatchMedia(initialWidth) {
   let width = initialWidth
   const listeners = []
   window.matchMedia = vi.fn((query) => ({
     get matches() {
       const max = Number(/max-width: (\d+)px/.exec(query)?.[1] || 0)
-      return PHONE_QUERIES.includes(query) ? width <= max : false
+      return PHONE_QUERIES.includes(query) ? width <= max : query === '(prefers-reduced-motion: reduce)'
     },
     media: query,
     addEventListener: (event, cb) => listeners.push(cb),
@@ -1038,6 +1041,11 @@ describe('MyTasksTab move toast', () => {
 // copy is tinted where it lands.
 describe('MyTasksTab completing a repeating task', () => {
   afterEach(() => resetUndoToast())
+
+  test('a completion here has no exit delay, so its refetch cannot reach a later test', () => {
+    stubMatchMedia(1280)
+    expect(completeExitDelay()).toBe(0)
+  })
 
   test('the toast names the next due date and the next copy is tinted', async () => {
     stubMatchMedia(1280)

@@ -282,7 +282,7 @@ describe('useColumnsState', () => {
 })
 
 describe('useNarrowBreakpoints', () => {
-  // jsdom does not implement window.matchMedia, so every test here stubs it
+  // The test setup leaves no window.matchMedia, so every test here stubs it
   // with fake MediaQueryList objects whose `matches` and listener registry
   // we control directly.
   function stubMatchMedia(matchesByQuery) {
