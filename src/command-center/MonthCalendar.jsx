@@ -16,6 +16,12 @@ const shiftMonth = (iso, months) => {
   return localIso(new Date(target.getFullYear(), target.getMonth(), Math.min(d.getDate(), last)))
 }
 const monthKey = (iso) => iso.slice(0, 7)
+// Whether the grid for `month` (YYYY-MM) has a button for `iso`: its own days, and the first days
+// of the next month up to the Sunday that ends its last week.
+const showsDay = (month, iso) => {
+  const lastDay = new Date(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0)
+  return iso >= `${month}-01` && iso <= shift(localIso(lastDay), (7 - lastDay.getDay()) % 7)
+}
 
 // A month of days to pick a due date from, Monday first. One tap on a day calls `onPick` with it as
 // YYYY-MM-DD. The keyboard moves as a date grid does: the arrows by a day or a week, Page Up and
@@ -23,20 +29,27 @@ const monthKey = (iso) => iso.slice(0, 7)
 // focused day is in the Tab order. `value` is the chosen date (shown pressed), `today` is marked as
 // the current date, and the month shown starts at `value`, or `today` when there is none. `marks`
 // are the next dates of the repeat being set (AddDuePanel.jsx), shown tinted and named as repeats.
-// The last week is filled out with the first days of the next month, muted and pickable.
+// The last week is filled out with the first days of the next month, muted and pickable. Choosing
+// one leaves the month where it is, so the day stays under the pointer: in AddDuePanel.jsx a second
+// click on it submits. The month buttons and the keys still move the month.
 // Days touch so seven fit at 320px with each still 44px; their focus rings are drawn inside.
 // The focused day (and so the month on show) is the calendar's own unless the caller holds it
 // through focus and onFocusChange, which keeps a browsed month when the calendar is unmounted
 // and mounted again, as the due picker does around its Repeats view.
 export default function MonthCalendar({ value, today, onPick, label = 'Due date', marks = [], focus, onFocusChange }) {
-  const [ownFocus, setOwnFocus] = useState(value || today)
+  const [own, setOwn] = useState(() => ({ focus: value || today, month: monthKey(value || today) }))
   const controlled = focus !== undefined
-  const focusIso = controlled ? focus : ownFocus
-  const setFocusIso = (iso) => (controlled ? onFocusChange?.(iso) : setOwnFocus(iso))
+  const focusIso = controlled ? focus : own.focus
+  const month = controlled ? monthKey(focus) : own.month
+  const setFocusIso = (iso) => (controlled ? onFocusChange?.(iso) : setOwn({ focus: iso, month: monthKey(iso) }))
   const gridRef = useRef(null)
   const moveFocusRef = useRef(false)
 
-  useEffect(() => { if (!controlled) setOwnFocus(value || today) }, [controlled, value, today])
+  useEffect(() => {
+    if (controlled) return
+    const next = value || today
+    setOwn((was) => ({ focus: next, month: showsDay(was.month, next) ? was.month : monthKey(next) }))
+  }, [controlled, value, today])
 
   // After a key moves the focused day, focus the button now rendered for it.
   useEffect(() => {
@@ -45,7 +58,7 @@ export default function MonthCalendar({ value, today, onPick, label = 'Due date'
     gridRef.current?.querySelector(`[data-date="${focusIso}"]`)?.focus()
   }, [focusIso])
 
-  const first = parse(`${monthKey(focusIso)}-01`)
+  const first = parse(`${month}-01`)
   const lead = (first.getDay() + 6) % 7
   const daysInMonth = new Date(first.getFullYear(), first.getMonth() + 1, 0).getDate()
   const cells = [...Array(lead).fill(null), ...Array.from({ length: daysInMonth }, (_, i) => localIso(new Date(first.getFullYear(), first.getMonth(), i + 1)))]
@@ -53,6 +66,9 @@ export default function MonthCalendar({ value, today, onPick, label = 'Due date'
   for (let next = 1; cells.length % 7; next++) cells.push(localIso(new Date(first.getFullYear(), first.getMonth() + 1, next)))
   const weeks = Array.from({ length: cells.length / 7 }, (_, i) => cells.slice(i * 7, i * 7 + 7))
   const monthTitle = first.toLocaleDateString('en-US', { month: 'long', year: 'numeric' })
+
+  // A month from the one shown, which the focused day may be just past.
+  const turnMonth = (months) => setFocusIso(shiftMonth(focusIso, monthKey(focusIso) === month ? months : months - 1))
 
   function move(next) {
     moveFocusRef.current = true
@@ -81,11 +97,11 @@ export default function MonthCalendar({ value, today, onPick, label = 'Due date'
   return (
     <div className="cal">
       <div className="cal-head">
-        <button type="button" className="icon-btn" aria-label="Previous month" onClick={() => setFocusIso(shiftMonth(focusIso, -1))}>
+        <button type="button" className="icon-btn" aria-label="Previous month" onClick={() => turnMonth(-1)}>
           <ChevronLeft size={18} aria-hidden="true" />
         </button>
         <h3 className="cal-title" aria-live="polite">{monthTitle}</h3>
-        <button type="button" className="icon-btn" aria-label="Next month" onClick={() => setFocusIso(shiftMonth(focusIso, 1))}>
+        <button type="button" className="icon-btn" aria-label="Next month" onClick={() => turnMonth(1)}>
           <ChevronRight size={18} aria-hidden="true" />
         </button>
       </div>
@@ -112,7 +128,7 @@ export default function MonthCalendar({ value, today, onPick, label = 'Due date'
                       aria-pressed={iso === value}
                       aria-current={iso === today ? 'date' : undefined}
                       data-repeat={marks.includes(iso) ? '' : undefined}
-                      data-outside={monthKey(iso) !== monthKey(focusIso) ? '' : undefined}
+                      data-outside={monthKey(iso) !== month ? '' : undefined}
                       aria-label={`${parse(iso).toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })}${marks.includes(iso) ? ', repeats' : ''}`}
                       onClick={() => onPick(iso)}
                     >

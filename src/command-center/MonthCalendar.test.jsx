@@ -47,6 +47,41 @@ describe('MonthCalendar', () => {
     expect(onPick).toHaveBeenCalledWith('2026-11-01')
   })
 
+  // October 2026 with 1 November, in its last week, chosen from it.
+  function pickNovemberFirst() {
+    const props = { today: '2026-10-17', onPick: vi.fn() }
+    const { rerender } = render(<MonthCalendar value="2026-10-14" {...props} />)
+    rerender(<MonthCalendar value="2026-11-01" {...props} />)
+    return (value) => rerender(<MonthCalendar value={value} {...props} />)
+  }
+
+  test('a value already on show in the last week leaves the month where it is', () => {
+    const choose = pickNovemberFirst()
+    expect(screen.getByRole('heading', { name: 'October 2026' })).toBeTruthy()
+    expect(dayButton('2026-11-01').getAttribute('aria-pressed')).toBe('true')
+    expect(dayButton('2026-11-01').tabIndex).toBe(0)
+    choose('2026-11-02')
+    expect(screen.getByRole('heading', { name: 'November 2026' })).toBeTruthy()
+  })
+
+  test('from a next-month day chosen there, the month buttons move one month from the one shown', () => {
+    pickNovemberFirst()
+    fireEvent.click(screen.getByRole('button', { name: 'Next month' }))
+    expect(screen.getByRole('heading', { name: 'November 2026' })).toBeTruthy()
+    cleanup()
+    pickNovemberFirst()
+    fireEvent.click(screen.getByRole('button', { name: 'Previous month' }))
+    expect(screen.getByRole('heading', { name: 'September 2026' })).toBeTruthy()
+  })
+
+  test('from a next-month day chosen there, the arrow keys go on from that day', () => {
+    pickNovemberFirst()
+    dayButton('2026-11-01').focus()
+    fireEvent.keyDown(dayButton('2026-11-01'), { key: 'ArrowRight' })
+    expect(screen.getByRole('heading', { name: 'November 2026' })).toBeTruthy()
+    expect(document.activeElement).toBe(dayButton('2026-11-02'))
+  })
+
   test('marks the value pressed and today as the current date', () => {
     setup()
     expect(dayButton('2026-10-14').getAttribute('aria-pressed')).toBe('true')
