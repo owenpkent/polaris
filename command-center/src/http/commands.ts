@@ -10,8 +10,8 @@ import type { Config } from '../config.ts';
 import type { GithubFakeWiring } from '../dev/githubFake.ts';
 import { createHttpServer } from './server.ts';
 import { tailscaleLoginFromEnv } from './tailscale.ts';
-import { resolveTokens } from './token.ts';
-import type { HttpServerOptions } from './types.ts';
+import { resolveServerTokens } from './token.ts';
+import type { ApiTokens, HttpServerOptions } from './types.ts';
 
 export { tailscaleLoginFromEnv };
 
@@ -117,7 +117,15 @@ const serveCommand: Command = {
     warnIfNotLoopback(host, stderr);
 
     const app = openApp();
-    const tokens = resolveTokens(app.config.dbPath);
+    let tokens: ApiTokens;
+    try {
+      tokens = resolveServerTokens(app.config.dbPath);
+    } catch (e) {
+      // A token from the environment that is too short: one line, not a stack trace.
+      stderr(e instanceof Error ? e.message : String(e));
+      app.close();
+      return 1;
+    }
     const readonlyMcp = Boolean(flags['readonly-mcp']);
     const webhookSecret = process.env.GITHUB_WEBHOOK_SECRET;
     const dashboardDir = resolveDashboardDir(app.config, stderr);

@@ -4,7 +4,7 @@ import { dirname } from 'node:path';
 import type { App } from '../app.ts';
 import { createScheduler } from '../automation/index.ts';
 import { corsOriginsFromEnv, identityWriteOriginsFromEnv, resolveDashboardDir, startHttp, tailscaleIdentityLine, tailscaleLoginFromEnv, type RunningHttp } from '../http/commands.ts';
-import { resolveTokens } from '../http/token.ts';
+import { resolveServerTokens } from '../http/token.ts';
 import type { JobStatus } from '../http/types.ts';
 import { dueAtStartup, JOBS, runJob } from './jobs.ts';
 
@@ -61,7 +61,7 @@ export async function runDaemon(app: App, opts: DaemonOptions): Promise<number> 
       http = await startHttp(app, {
         port: opts.port,
         host: opts.host,
-        tokens: resolveTokens(app.config.dbPath),
+        tokens: resolveServerTokens(app.config.dbPath),
         corsOrigins: corsOriginsFromEnv(),
         identityWriteOrigins: identityWriteOriginsFromEnv(),
         tailscaleLogin,

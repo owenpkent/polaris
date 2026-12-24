@@ -29,9 +29,9 @@ Environment variables:
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `CC_API_TOKEN` | (generated) | Bearer token for `/api/*`. If unset, a 32-byte random base64url token is created at `<dirname(dbPath)>/api-token` on first run and reused after that. |
-| `CC_MCP_TOKEN` | (generated) | Bearer token for the full `/mcp` (read + write tools). Generated at `<dirname(dbPath)>/mcp-token` if unset. |
-| `CC_MCP_READONLY_TOKEN` | (generated) | Bearer token for `/mcp/readonly` only. Generated at `<dirname(dbPath)>/mcp-readonly-token` if unset. |
+| `CC_API_TOKEN` | (generated) | Bearer token for `/api/*`. Must be at least 32 characters if set. If unset, a 32-byte random base64url token is created at `<dirname(dbPath)>/api-token` on first run and reused after that. |
+| `CC_MCP_TOKEN` | (generated) | Bearer token for the full `/mcp` (read + write tools). Must be at least 32 characters if set. Generated at `<dirname(dbPath)>/mcp-token` if unset. |
+| `CC_MCP_READONLY_TOKEN` | (generated) | Bearer token for `/mcp/readonly` only. Must be at least 32 characters if set. Generated at `<dirname(dbPath)>/mcp-readonly-token` if unset. |
 | `CC_CORS_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173` | Comma-separated list of origins allowed to receive CORS headers (including preflight). The Android app (mobile/) runs the dashboard at `https://localhost`, so a server it connects to needs that origin here. An origin set here is also the only one, besides the server's own, that may write over Tailscale identity. |
 | `CC_TAILSCALE_LOGIN` | (unset) | Your Tailscale login (email). When set, a request on `/api/*` that arrives from `tailscale serve` on this machine carrying that login in `Tailscale-User-Login` is the owner without the api token. Never applies to `/mcp` or `/mcp/readonly`. See [Tailscale identity](#tailscale-identity). |
 | `CC_DASHBOARD_DIR` | `<repo root>/dist` | Built dashboard directory served at `/` (see [Dashboard](#dashboard)). |
@@ -282,7 +282,7 @@ configured at all.
 - `mcp.ts` -- mounts `createMcpServer` on Streamable HTTP in stateless mode.
 - `body.ts`, `errors.ts` -- body reading (1 MB cap, JSON only) and the `{ error: { code, message } }` envelope.
 - `types.ts` -- `ApiTokens` (`{ api, mcp, mcpReadonly }`) and `HttpServerOptions` (`tokens: ApiTokens`, ...).
-- `token.ts` -- `resolveTokens(dbPath, env)`: `CC_API_TOKEN` / `CC_MCP_TOKEN` / `CC_MCP_READONLY_TOKEN`, or three persisted generated tokens.
+- `token.ts` -- `resolveTokens(dbPath, env)`: `CC_API_TOKEN` / `CC_MCP_TOKEN` / `CC_MCP_READONLY_TOKEN`, or three persisted generated tokens. `resolveServerTokens(dbPath, env)` is the same for a process about to serve them (the daemon, `cc serve`): it first refuses an env token shorter than 32 characters.
 - `tailscale.ts` -- `isTailscaleOwner(req, login)` and `tailscaleLoginFromEnv(env)`: the owner's Tailscale sign-in through `tailscale serve` as an alternative to the api token on `/api/*` (see [Tailscale identity](#tailscale-identity)).
 - `commands.ts` -- the `serve` CLI command, and `startHttp(app, opts)`, also used by the daemon (`src/daemon/daemon.ts`).
 - `test-support.ts` -- shared test helpers (not a test file itself), including `TEST_TOKENS`.

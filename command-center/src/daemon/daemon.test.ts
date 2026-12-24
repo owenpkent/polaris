@@ -40,9 +40,9 @@ test('runJob records lastAt on success and never throws', async () => {
 });
 
 test('daemon runs the initial pass, serves HTTP with job status, and shuts down cleanly', async () => {
-  process.env.CC_API_TOKEN = 'test-token';
-  process.env.CC_MCP_TOKEN = 'test-mcp';
-  process.env.CC_MCP_READONLY_TOKEN = 'test-mcp-ro';
+  process.env.CC_API_TOKEN = 'daemon-test-api-token-'.repeat(2);
+  process.env.CC_MCP_TOKEN = 'daemon-test-mcp-token-'.repeat(2);
+  process.env.CC_MCP_READONLY_TOKEN = 'daemon-test-mcp-ro-token-'.repeat(2);
   const app = memoryApp();
   const lines: string[] = [];
   let stop!: () => void;
@@ -57,7 +57,7 @@ test('daemon runs the initial pass, serves HTTP with job status, and shuts down 
   for (let i = 0; i < 100 && !lines.some((l) => l.includes('HTTP API')); i++) await new Promise((r) => setTimeout(r, 20));
   const url = /at (http:\/\/\S+)/.exec(lines.find((l) => l.includes('HTTP API'))!)![1];
   for (let i = 0; i < 100 && !app.store.getKv('sync.rules.lastAt'); i++) await new Promise((r) => setTimeout(r, 20));
-  const res = await fetch(`${url}/api/sync`, { headers: { Authorization: 'Bearer test-token' } });
+  const res = await fetch(`${url}/api/sync`, { headers: { Authorization: `Bearer ${process.env.CC_API_TOKEN}` } });
   const body = await res.json() as { jobs: Record<string, { lastRunAt: string | null }> };
   assert.equal(res.status, 200);
   assert.deepEqual(Object.keys(body.jobs), ['rules']);
