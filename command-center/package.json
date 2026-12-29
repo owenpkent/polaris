@@ -33,6 +33,6 @@
     "typescript": "^7.1.2"
   },
   "overrides": {
-    "tar": "^8.0.5"
+    "tar": "^8.2.3"
   }
 }
