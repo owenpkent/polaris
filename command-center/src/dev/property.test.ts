@@ -37,8 +37,11 @@ export function unawaitedRuns(source: string): string[] {
     const code = line.replace(/\/\/.*$/, '');
     for (const match of code.matchAll(/(?<![.\w])(?:check|fc\.assert)\(/g)) {
       const before = code.slice(0, match.index);
-      // Awaited, returned, or the body of an arrow function, which returns it.
-      if (/(?:\bawait|\breturn|=>)\s*$/.test(before)) continue;
+      // Awaited or returned. An arrow function returns it too, but only a named one counts (a
+      // wrapper such as `const check = (arb, prop) => fc.assert(...)`, whose own calls are then
+      // checked): a callback's promise is dropped by whatever calls it, forEach for one.
+      if (/(?:\bawait|\breturn)\s*$/.test(before)) continue;
+      if (/^\s*(?:export\s+)?const\s+\w+\s*=\s*(?:async\s*)?(?:\([^()]*\)|\w+)\s*=>\s*$/.test(before)) continue;
       bad.push(`${i + 1}: ${line.trim()}`);
     }
   });
@@ -52,7 +55,7 @@ test('every property run is awaited or returned, in every property test file', (
   assert.deepEqual(problems, [], 'a property that is not awaited cannot fail its test');
 });
 
-test('unawaitedRuns: finds a dropped run, and passes an awaited, returned, or arrow-returned one', () => {
+test('unawaitedRuns: finds a dropped run, a callback included, and passes an awaited, returned, or named-wrapper one', () => {
   assert.deepEqual(unawaitedRuns('  check(arb, (v) => {'), ['1: check(arb, (v) => {']);
   assert.deepEqual(unawaitedRuns('  fc.assert(fc.property(arb, f));'), ['1: fc.assert(fc.property(arb, f));']);
   assert.deepEqual(unawaitedRuns('  void check(arb, f);'), ['1: void check(arb, f);']);
@@ -60,6 +63,14 @@ test('unawaitedRuns: finds a dropped run, and passes an awaited, returned, or ar
   assert.deepEqual(unawaitedRuns('  return check(arb, f);'), []);
   assert.deepEqual(unawaitedRuns('const check = (arb, prop) => fc.assert(fc.asyncProperty(arb, prop), {})'), []);
   assert.deepEqual(unawaitedRuns('    await fc.assert(fc.asyncProperty(a, async (x) => {'), []);
+  // Review of #266: a callback returns the promise to a caller that drops it, and the test passes.
+  assert.deepEqual(unawaitedRuns('  arbs.forEach((arb) => check(arb, prop));'), ['1: arbs.forEach((arb) => check(arb, prop));']);
+  assert.deepEqual(unawaitedRuns('  arbs.map(arb => fc.assert(fc.property(arb, f)));'), ['1: arbs.map(arb => fc.assert(fc.property(arb, f)));']);
+  // A callback whose caller does keep the promise is flagged all the same, since the text cannot
+  // tell the two apart: write `(arb) => { return check(arb, prop); }` there.
+  assert.deepEqual(unawaitedRuns('  await Promise.all(arbs.map((arb) => check(arb, prop)));'), ['1: await Promise.all(arbs.map((arb) => check(arb, prop)));']);
+  assert.deepEqual(unawaitedRuns('  await Promise.all(arbs.map((arb) => { return check(arb, prop); }));'), []);
+  assert.deepEqual(unawaitedRuns('export const run = async (arb) => check(arb, prop);'), []);
   // Not a run: a comment, another function whose name ends the same way, a method.
   assert.deepEqual(unawaitedRuns('  // check(arb, f) must be awaited'), []);
   assert.deepEqual(unawaitedRuns('  recheck(arb); store.check(1);'), []);
