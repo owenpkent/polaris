@@ -9,7 +9,7 @@
 # - `incomplete`: one lockfile in the head tree is not a lockfile, and the other two are clean.
 #   Since OSV-Scanner 2.8.1 such a scan still writes the results of the two it could read. It
 #   passes only if the gate refused the head scan for not reading that lockfile, and for
-#   nothing else.
+#   nothing else, and the reporter did not run. A head scan that wrote nothing does not pass.
 #
 # Runs weekly after the full scan, on demand, and on any pull request that changes either file.
 # It is not part of the `Tests` check: on a pull request that changes the gate, read it there.

@@ -239,13 +239,15 @@ jobs:
         run: |
           echo "scans complete: $COMPLETE_OUTCOME (missing: ${MISSING:-nothing}), reporter: $REPORT_OUTCOME, expected: $EXPECT"
           if [ "$EXPECT" = "incomplete" ]; then
-            # Refused for the one reason planted, and for no other: the head scan did not read
-            # the unreadable lockfile (or, as before 2.8.1, wrote nothing at all). A refusal of
-            # anything else would be this check failing by accident.
-            case "$COMPLETE_OUTCOME:$MISSING" in
-              "failure:new:mobile/package-lock.json" | "failure:new:*") exit 0 ;;
-            esac
-            echo "::error::A head scan that could not read mobile/package-lock.json was not refused for that. The gate would have compared two lockfiles out of three."
+            # Refused for the one reason planted, and for no other: the head scan wrote the two
+            # lockfiles it could read and not the third, and the reporter never ran. A head scan
+            # that wrote nothing at all is refused by the gate too, but does not pass here: it
+            # would not have exercised the partial report this case exists for. If a later
+            # scanner stops writing partial reports, this case fails and is to be looked at again.
+            if [ "$COMPLETE_OUTCOME:$MISSING" = "failure:new:mobile/package-lock.json" ] && [ "$REPORT_OUTCOME" = "skipped" ]; then
+              exit 0
+            fi
+            echo "::error::A head scan that read two lockfiles out of three was not refused for exactly that, or the reporter ran on it. The gate would have compared part of the tree."
             exit 1
           fi
           if [ "$COMPLETE_OUTCOME" != "success" ]; then

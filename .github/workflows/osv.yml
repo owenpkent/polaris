@@ -1,10 +1,9 @@
 # The weekly (and on-demand) full vulnerability scan with Google's OSV-Scanner. This is how an
-# advisory published after a dependency landed gets noticed. It reports without failing on a
-# finding (`--fail-on-vuln=false`, chosen 2026-10-06): main carried 36 known findings when this
-# gate was added, and a run that is always red stops being read. Switch it back to failing once
-# those are cleared.
+# advisory published after a dependency landed gets noticed, so it fails on a finding. It was
+# report-only from 2026-10-06, when main carried 36 known findings and a run that is always
+# red stops being read, until those were cleared (2026-12-30).
 #
-# It does fail when the scan did not read all three lockfiles. Since OSV-Scanner 2.8.1 a scan
+# It also fails when the scan did not read all three lockfiles. Since OSV-Scanner 2.8.1 a scan
 # that cannot read one of them still writes what it found in the others, and a report of part
 # of the tree that looks like a report of all of it is worse than a red run. So the scan runs
 # with `--all-packages`, which lists every package of every source it read, and the job fails
@@ -21,10 +20,10 @@
 # What is scanned: the three npm lockfiles (dashboard, command-center, mobile). Gradle is not
 # scanned; Capacitor pins the Android versions.
 #
-# When a finding shows up: read the log for the package and the fixed version, update the
+# When the report step fails: read its log for the package and the fixed version, update the
 # lockfile (Dependabot opens most of these). A finding with no fix, or one that does not apply,
-# is the owner's call. When the job fails: the scan did not finish, and the scan step's log says
-# which lockfile it could not read.
+# is the owner's call. When the check before it fails: the scan did not finish, and the scan
+# step's log says which lockfile it could not read.
 name: Vulnerabilities
 
 on:
@@ -84,8 +83,7 @@ jobs:
             fi
           done
           exit "$status"
-      # Prints every finding in the log. Report-only until the existing findings are cleared
-      # (see the top).
+      # Prints every finding in the log, and fails on one.
       - name: Report every known vulnerability
         uses: google/osv-scanner-action/osv-reporter-action@b063649de1d90608953d3544d68935524358a428 # v2.8.1
         with:
@@ -93,4 +91,4 @@ jobs:
             --output=results.sarif
             --new=results.json
             --gh-annotations=false
-            --fail-on-vuln=false
+            --fail-on-vuln=true
