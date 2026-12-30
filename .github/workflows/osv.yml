@@ -1,26 +1,30 @@
-# The weekly (and on-demand) full vulnerability scan, using Google's OSV-Scanner reusable
-# workflow. This is how an advisory published after a dependency landed gets noticed. It reports
-# without failing (`fail-on-vuln: false`, chosen 2026-10-06): main carried 36 known findings when
-# this gate was added, and a run that is always red stops being read. Switch it back to failing
-# once those are cleared.
+# The weekly (and on-demand) full vulnerability scan with Google's OSV-Scanner. This is how an
+# advisory published after a dependency landed gets noticed. It reports without failing on a
+# finding (`--fail-on-vuln=false`, chosen 2026-10-06): main carried 36 known findings when this
+# gate was added, and a run that is always red stops being read. Switch it back to failing once
+# those are cleared.
+#
+# It does fail when the scan did not read all three lockfiles. Since OSV-Scanner 2.8.1 a scan
+# that cannot read one of them still writes what it found in the others, and a report of part
+# of the tree that looks like a report of all of it is worse than a red run. So the scan runs
+# with `--all-packages`, which lists every package of every source it read, and the job fails
+# unless the results name each lockfile as a source with packages in it (the same rule as
+# osv-diff.yml, where the reason is given in full). That check is why this is the scan
+# sequence of google/osv-scanner-action's reusable workflow written out, not a call to it: the
+# reusable workflow only checks that a result file exists. It also means this job no longer
+# needs the `security-events: write` permission that workflow asks of its caller.
 #
 # The pull request gate (fail only on an advisory the pull request introduces) is the `osv` job
-# in test.yml, so that the one `Tests` check covers it; its steps are in osv-diff.yml, which does
-# not use the reusable pull request workflow, for the reason given there. Keep the scanner version
-# and the lockfile list here in step with osv-diff.yml.
+# in test.yml, so that the one `Tests` check covers it; its steps are in osv-diff.yml. Keep the
+# scanner version and the lockfile list here in step with osv-diff.yml.
 #
 # What is scanned: the three npm lockfiles (dashboard, command-center, mobile). Gradle is not
 # scanned; Capacitor pins the Android versions.
 #
-# Permissions: the reusable workflow declares `security-events: write` on its job (for the SARIF
-# upload to Code Scanning), and a caller must grant at least what a called job asks for, even
-# with the upload off. So that one permission is granted on the scan job only, the upload is
-# switched off (`upload-sarif: false`), and the findings are read from the job log. Nothing else
-# is widened, and the workflow default stays read-only.
-#
 # When a finding shows up: read the log for the package and the fixed version, update the
 # lockfile (Dependabot opens most of these). A finding with no fix, or one that does not apply,
-# is the owner's call.
+# is the owner's call. When the job fails: the scan did not finish, and the scan step's log says
+# which lockfile it could not read.
 name: Vulnerabilities
 
 on:
@@ -31,18 +35,62 @@ on:
 permissions:
   contents: read
 
+env:
+  # What the scan must have read. Keep in step with the --lockfile lines below and with
+  # osv-diff.yml.
+  LOCKFILES: package-lock.json command-center/package-lock.json mobile/package-lock.json
+
 jobs:
   full:
     name: Every known vulnerability in the tree
-    permissions:
-      actions: read
-      contents: read
-      security-events: write  # required by the reusable workflow's job, unused with upload-sarif off
-    uses: google/osv-scanner-action/.github/workflows/osv-scanner-reusable.yml@a2b667c3c1f146327c5e3ec33cc24173895ae77e # v2.8.0
-    with:
-      upload-sarif: false
-      fail-on-vuln: false  # report-only until the existing findings are cleared (see the top)
-      scan-args: |-
-        --lockfile=package-lock.json
-        --lockfile=command-center/package-lock.json
-        --lockfile=mobile/package-lock.json
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      # The scanner exits non-zero when it finds something and when the scan breaks, so its
+      # outcome is not judged here; the next step decides whether the scan finished.
+      - name: Scan the three lockfiles
+        id: scan
+        uses: google/osv-scanner-action/osv-scanner-action@b063649de1d90608953d3544d68935524358a428 # v2.8.1
+        continue-on-error: true
+        with:
+          scan-args: |-
+            --format=json
+            --all-packages
+            --output=results.json
+            --lockfile=package-lock.json
+            --lockfile=command-center/package-lock.json
+            --lockfile=mobile/package-lock.json
+      - name: Check that the scan read every lockfile
+        env:
+          SCAN_OUTCOME: ${{ steps.scan.outcome }}
+        run: |
+          if [ ! -s results.json ]; then
+            echo "::error::The scan wrote no results (outcome: $SCAN_OUTCOME). See the scan step for the cause."
+            exit 1
+          fi
+          echo "the scan read:"
+          jq -r '.results[]? | "  \(.source.path) (\((.packages // []) | length) packages)"' results.json || true
+          status=0
+          for lockfile in $LOCKFILES; do
+            # The scanner names a source by its path in the container, where the checkout is
+            # /github/workspace.
+            if ! jq -e --arg path "/github/workspace/$lockfile" \
+                 '[.results[]? | select(.source.path == $path and ((.packages // []) | length) > 0)] | length > 0' results.json > /dev/null; then
+              echo "::error::The scan did not read $lockfile (outcome: $SCAN_OUTCOME), so this is not a report on the whole tree. See the scan step for the cause."
+              status=1
+            fi
+          done
+          exit "$status"
+      # Prints every finding in the log. Report-only until the existing findings are cleared
+      # (see the top).
+      - name: Report every known vulnerability
+        uses: google/osv-scanner-action/osv-reporter-action@b063649de1d90608953d3544d68935524358a428 # v2.8.1
+        with:
+          scan-args: |-
+            --output=results.sarif
+            --new=results.json
+            --gh-annotations=false
+            --fail-on-vuln=false
