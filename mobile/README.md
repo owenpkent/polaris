@@ -5,6 +5,9 @@ An Android shell around the dashboard, built with Capacitor. The app bundles the
 ## Prerequisites
 
 - An Android SDK at `%LOCALAPPDATA%\Android\Sdk` on Windows or `~/Android/Sdk` on Linux and macOS (or set `ANDROID_HOME`). Android Studio puts one there; so do the command-line tools alone, see "Without Android Studio" below.
+- Node 24 or newer, which Capacitor 9's command line needs.
+
+The app installs on Android 8.0 (API 26) and newer. Capacitor 9 needs that: it was Android 7.0 (API 24) under Capacitor 8.
 - A JDK 21. `npm run apk` uses `JAVA_HOME` if it has `javac`, else the JDK bundled with Android Studio. A plain runtime (the Adoptium JRE that `java` on the PATH often is, and Debian's `openjdk-21-jre`) fails with "does not provide the required capabilities: [JAVA_COMPILER]" or "No JDK with javac found".
 - The dashboard built: `npm run build` at the repo root.
 - A server the phone can reach over HTTPS, with the app's origin allowed:
@@ -25,7 +28,7 @@ npm run sync                        # copies dist/ into android/app/src/main/ass
 npm run apk                         # android/app/build/outputs/apk/debug/app-debug.apk
 ```
 
-`npm run open` opens the project in Android Studio for a device run or a signed build.
+`npm run open` opens the project in Android Studio (2026.1.4 or newer, for Capacitor 9) for a device run or a signed build.
 
 The app's version is the one in mobile/package.json, bumped with the root package.json at each release (docs/releases.md): `build.gradle` reads it for `versionName` and derives `versionCode` from it (MAJOR * 10000 + MINOR * 100 + PATCH), so nothing in the Android project is edited by hand for a release.
 
@@ -91,7 +94,7 @@ Both cases are keyed off `isNativeApp()` in src/command-center/nativeApp.js, whi
 - The default server URL is empty instead of the page's own origin, since the page's origin is the app itself.
 - No service worker is registered: the app shell is inside the app, and the offline copy and the outbox live in the dashboard's own code and work as they do in a browser.
 - Getting back online is by itself, or on demand. A request that gets no answer in 15 seconds counts as unreachable, so a request left hanging on a dead route (Tailscale was off) cannot keep the app offline. While offline the app checks the server when the phone's network changes, when the app is brought back to the front, and every 10 seconds, the Offline strip has a Try again button, and pulling down at the top of a page checks again and reloads what is showing (the WebView has no pull to refresh of its own). `ACCESS_NETWORK_STATE` in the manifest is what lets the WebView hear about network changes at all, such as a VPN coming up.
-- The page runs edge to edge under the status bar and the gesture bar (Capacitor's SystemBars plugin with its default `insetsHandling: css`, and `viewport-fit=cover` in index.html). The dashboard pads for it in CSS: the top bar and what is stuck under it by `--safe-top` (`env(safe-area-inset-top)`, 0 in a browser), the bottom nav, the floating button, the sheets, and the navigation drawer by `env(safe-area-inset-bottom)` (`--safe-bottom`). The status bar's icons follow the dashboard's theme, not the phone's: `applyTheme` in src/theme.js calls `SystemBars.setStyle` through the bridge when it runs inside the app. On a WebView older than 140 the window is padded instead and its own background is behind the bars, so there the page hands the window the colour of its bars through the app's own `AppWindow` plugin (`applySystemBars`), and the icons follow the phone's light or dark setting only if that fails; `statusBarIconsStandOutInBothThemesWhateverThePhoneIsSetTo` in `AppEndToEndTest` reads the screen to check that the strip behind the status bar is the bars' colour and the icons stand out from it. While the soft keyboard is open the WebView is shortened by it, and the bottom nav and the floating button step aside (src/keyboard.js). docs/phone-keyboard-and-system-bars.md has how the insets depend on the WebView version, and why.
+- The page runs edge to edge under the status bar and the gesture bar (Capacitor's SystemBars plugin with `insetsHandling: css` set in capacitor.config.json (Capacitor 9's default is `native`), and `viewport-fit=cover` in index.html). The dashboard pads for it in CSS: the top bar and what is stuck under it by `--safe-top` (`env(safe-area-inset-top)`, 0 in a browser), the bottom nav, the floating button, the sheets, and the navigation drawer by `env(safe-area-inset-bottom)` (`--safe-bottom`). The status bar's icons follow the dashboard's theme, not the phone's: `applyTheme` in src/theme.js calls `SystemBars.setStyle` through the bridge when it runs inside the app. On a WebView older than 140 the window is padded instead and its own background is behind the bars, so there the page hands the window the colour of its bars through the app's own `AppWindow` plugin (`applySystemBars`), and the icons follow the phone's light or dark setting only if that fails; `statusBarIconsStandOutInBothThemesWhateverThePhoneIsSetTo` in `AppEndToEndTest` reads the screen to check that the strip behind the status bar is the bars' colour and the icons stand out from it. While the soft keyboard is open the WebView is shortened by it, and the bottom nav and the floating button step aside (src/keyboard.js). docs/phone-keyboard-and-system-bars.md has how the insets depend on the WebView version, and why.
 - The app is left out of Android device backups (allowBackup is off in the manifest), so the saved server URL, and the token when one was used, never leave the phone with a backup. A new phone means typing them again.
 
 ## Share sheet
@@ -154,7 +157,7 @@ The command-line tools are enough to build and test, on Linux as on Windows. Dow
 ```sh
 SDK=~/Android/Sdk    # %LOCALAPPDATA%\Android\Sdk on Windows
 yes | $SDK/cmdline-tools/latest/bin/sdkmanager --licenses
-$SDK/cmdline-tools/latest/bin/sdkmanager --install platform-tools "build-tools;37.0.0" "platforms;android-36" "platforms;android-35" emulator "system-images;android-35;google_apis;x86_64"
+$SDK/cmdline-tools/latest/bin/sdkmanager --install platform-tools "build-tools;37.0.0" "platforms;android-37.0" "platforms;android-35" emulator "system-images;android-35;google_apis;x86_64"
 echo no | $SDK/cmdline-tools/latest/bin/avdmanager create avd -n test -k "system-images;android-35;google_apis;x86_64"
 printf 'hw.cpu.ncore=4\nhw.ramSize=4096\n' >> ~/.android/avd/test.avd/config.ini
 ```
