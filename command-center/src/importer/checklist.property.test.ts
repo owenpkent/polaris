@@ -6,7 +6,7 @@
 //   CC_PROPERTY_SEED=<seed> CC_PROPERTY_PATH=<path> node --test src/importer/checklist.property.test.ts
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { check, anyText } from '../dev/property.ts';
 import { checklistToSourceItems, goneSourceIds, normalizeText, parseChecklist } from './checklist.ts';
 
@@ -19,12 +19,12 @@ const checklistish = fc.array(
 ).map((rows) => rows.map(([indent, mark, text]) => `${indent}${mark}${text}`).join('\n'));
 const text = fc.oneof(anyText(), checklistish);
 
-test('property: parseChecklist never throws', () => {
-  check(text, (t) => { parseChecklist(t); });
+test('property: parseChecklist never throws', async () => {
+  await check(text, (t) => { parseChecklist(t); });
 });
 
-test('property: item lines are 1-based, strictly increasing, and inside the document', () => {
-  check(text, (t) => {
+test('property: item lines are 1-based, strictly increasing, and inside the document', async () => {
+  await check(text, (t) => {
     const lines = parseChecklist(t).map((i) => i.line);
     const max = lineCount(t);
     lines.forEach((l, i) => {
@@ -34,8 +34,8 @@ test('property: item lines are 1-based, strictly increasing, and inside the docu
   });
 });
 
-test('property: parent links point backwards and depth is the parent depth plus one', () => {
-  check(text, (t) => {
+test('property: parent links point backwards and depth is the parent depth plus one', async () => {
+  await check(text, (t) => {
     const items = parseChecklist(t);
     items.forEach((item, i) => {
       if (item.parentIndex === null) return assert.equal(item.depth, 0);
@@ -45,8 +45,8 @@ test('property: parent links point backwards and depth is the parent depth plus 
   });
 });
 
-test('property: a heading path is a list of non-empty strings', () => {
-  check(text, (t) => {
+test('property: a heading path is a list of non-empty strings', async () => {
+  await check(text, (t) => {
     for (const item of parseChecklist(t)) {
       assert.ok(Array.isArray(item.headingPath));
       assert.ok(item.headingPath.every((h) => typeof h === 'string' && h.length > 0));
@@ -54,8 +54,8 @@ test('property: a heading path is a list of non-empty strings', () => {
   });
 });
 
-test('property: an item is checked only when its source line has [x] or [X]', () => {
-  check(text, (t) => {
+test('property: an item is checked only when its source line has [x] or [X]', async () => {
+  await check(text, (t) => {
     const lines = t.split(/\r\n|\r|\n/);
     for (const item of parseChecklist(t)) {
       if (item.checked) assert.match(lines[item.line - 1], /\[[xX]\]/);
@@ -63,30 +63,30 @@ test('property: an item is checked only when its source line has [x] or [X]', ()
   });
 });
 
-test('property: source items are deterministic and their source ids are unique in a file', () => {
-  check(text, (t) => {
+test('property: source items are deterministic and their source ids are unique in a file', async () => {
+  await check(text, (t) => {
     const a = checklistToSourceItems(t, 'proj', 'TODO.md');
     assert.deepEqual(checklistToSourceItems(t, 'proj', 'TODO.md'), a);
     assert.equal(new Set(a.map((i) => i.sourceId)).size, a.length);
   });
 });
 
-test('property: appending a plain line never removes or reorders existing items', () => {
-  check(text, (t) => {
+test('property: appending a plain line never removes or reorders existing items', async () => {
+  await check(text, (t) => {
     const before = parseChecklist(t);
     const after = parseChecklist(`${t}\nplain text`);
     assert.deepEqual(after.map((i) => i.text), before.map((i) => i.text));
   });
 });
 
-test('property: normalizeText is idempotent', () => {
-  check(anyText(), (t) => {
+test('property: normalizeText is idempotent', async () => {
+  await check(anyText(), (t) => {
     assert.equal(normalizeText(normalizeText(t)), normalizeText(t));
   });
 });
 
-test('property: goneSourceIds is exactly the previous ids that are not in the current set', () => {
-  check(fc.tuple(fc.array(fc.string({ maxLength: 4 }), { maxLength: 12 }), fc.array(fc.string({ maxLength: 4 }), { maxLength: 12 })), ([prev, current]) => {
+test('property: goneSourceIds is exactly the previous ids that are not in the current set', async () => {
+  await check(fc.tuple(fc.array(fc.string({ maxLength: 4 }), { maxLength: 12 }), fc.array(fc.string({ maxLength: 4 }), { maxLength: 12 })), ([prev, current]) => {
     const set = new Set(current);
     assert.deepEqual(goneSourceIds(prev, set), prev.filter((id) => !set.has(id)));
   });

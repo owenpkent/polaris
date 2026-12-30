@@ -10,20 +10,39 @@
 // Do not loosen the property, and do not rerun until it passes. Replay a failure with the seed and
 // path it prints:
 //   CC_PROPERTY_SEED=<seed> CC_PROPERTY_PATH=<path> node --test src/<dir>/<name>.property.test.ts
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 
 export const SEED = Number(process.env.CC_PROPERTY_SEED ?? 20260921);
 export const RUNS = Number(process.env.CC_PROPERTY_RUNS ?? 60);
 const PATH = process.env.CC_PROPERTY_PATH;
 
-/** Runs a property, and on failure throws a message that names the seed and path to replay it. */
-export function check<T>(arb: fc.Arbitrary<T>, predicate: (value: T) => void): void {
-  const details = fc.check(
-    fc.property(arb, (value) => { predicate(value); }),
-    { seed: SEED, numRuns: RUNS, path: PATH, endOnFailure: false },
-  );
-  if (details.failed) {
-    throw new Error(`property failed: seed=${details.seed} path=${details.counterexamplePath}\n${fc.defaultReportMessage(details)}`);
+/**
+ * Runs a property, and on failure rejects with a message that names the seed and path to replay
+ * it. fast-check 5 runs every property asynchronously, so this MUST be awaited: a call that is
+ * not awaited lets its test pass whatever the property finds. src/dev/property.test.ts fails on
+ * a `check(` in a property file that is neither awaited nor returned.
+ */
+export async function check<T>(arb: fc.Arbitrary<T>, predicate: (value: T) => void): Promise<void> {
+  let seed: number = SEED;
+  let path: string | null = null;
+  // Runs before the reporter (plugins complete in order), so a failed run's seed and path are
+  // known when the reporter's rejection is caught below.
+  const replay: fc.UniversalPlugin = () => ({
+    onAllRunsComplete: (details) => { seed = details.seed; path = details.counterexamplePath; },
+  });
+  try {
+    await fc.assert(
+      fc.property(arb, (value) => { predicate(value); }),
+      {
+        seed: SEED, numRuns: RUNS, path: PATH, endOnFailure: false,
+        // Only these two: a plugin installed globally by some other file must not change what
+        // a property means here.
+        noDefaultPlugins: true, noGlobalPlugins: true,
+        plugins: [replay, fc.defaultReporter({ includeErrorInReport: true })],
+      },
+    );
+  } catch (err) {
+    throw new Error(`property failed: seed=${seed} path=${path}\n${err instanceof Error ? err.message : String(err)}`, { cause: err });
   }
 }
 

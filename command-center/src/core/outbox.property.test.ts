@@ -7,7 +7,7 @@
 //   CC_PROPERTY_SEED=<seed> CC_PROPERTY_PATH=<path> node --test src/core/outbox.property.test.ts
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { PRIORITIES, applyOutbox, openStore, OUTBOX_OP_KINDS, type OutboxOp, type Store } from './index.ts';
 import { outboxBodySchema } from '../http/schemas.ts';
 import { check } from '../dev/property.ts';
@@ -46,9 +46,9 @@ function fieldsOf(store: Store, taskId: string): { title: string; priority: stri
 }
 
 // 1. Replaying ops that were already applied changes nothing.
-test('property: replaying a batch is a no-op: every op is a duplicate and the store is unchanged', () => {
+test('property: replaying a batch is a no-op: every op is a duplicate and the store is unchanged', async () => {
   const wants = fc.array(fc.tuple(fc.constantFrom('device-a', 'device-b', 'device-c'), fc.integer({ min: 0, max: 600 }), fc.oneof(updateWant, statusWant, commentWant)), { minLength: 1, maxLength: 6 });
-  check(wants, (list) => {
+  await check(wants, (list) => {
     const { store, setNow, taskId, base } = scenario();
     const ops: OutboxOp[] = list.map(([deviceId, minute, want], i) => ({
       opId: `op_${String(i).padStart(8, '0')}`, deviceId, kind: want.kind, taskId, at: at(minute), base, body: want.body,
@@ -73,13 +73,13 @@ test('property: replaying a batch is a no-op: every op is a duplicate and the st
 });
 
 // 2. Edits from different devices converge whatever order they arrive in.
-test('property: edits from different devices end in the same state in any arrival order', () => {
+test('property: edits from different devices end in the same state in any arrival order', async () => {
   const edit = fc.tuple(fc.integer({ min: 0, max: 600 }), fc.oneof(updateWant, statusWant));
   const arb = fc.record({
     edits: fc.array(edit, { minLength: 2, maxLength: 4 }),
     order: fc.array(fc.nat(1000), { minLength: 4, maxLength: 4 }),
   });
-  check(arb, ({ edits, order }) => {
+  await check(arb, ({ edits, order }) => {
     const ops = (taskId: string, base: string): OutboxOp[] => edits.map(([minute, want], i) => ({
       opId: `op_${String.fromCharCode(97 + i).repeat(8)}`, deviceId: `device-${i}`, kind: want.kind, taskId, at: at(minute), base, body: want.body,
     }));
@@ -100,13 +100,13 @@ test('property: edits from different devices end in the same state in any arriva
 });
 
 // 3. When both sides changed a field, the newer edit wins and the loser is written to history.
-test('property: against a live edit, the newer edit wins and the loser is recorded as task.sync_conflict', () => {
+test('property: against a live edit, the newer edit wins and the loser is recorded as task.sync_conflict', async () => {
   const arb = fc.record({
     live: fc.integer({ min: 1, max: 300 }),
     offline: fc.integer({ min: 0, max: 600 }),
     values: fc.tuple(fc.constantFrom('A', 'B', 'C'), fc.constantFrom('D', 'E', 'F')),
   });
-  check(arb, ({ live, offline, values: [liveValue, offlineValue] }) => {
+  await check(arb, ({ live, offline, values: [liveValue, offlineValue] }) => {
     const { store, setNow, taskId, base } = scenario();
     setNow(live);
     store.updateTask(taskId, { title: liveValue });
@@ -127,9 +127,9 @@ test('property: against a live edit, the newer edit wins and the loser is record
 });
 
 // 4. An edit nobody competed with applies, and a device never conflicts with itself.
-test('property: one device editing alone never conflicts and ends on its latest edit', () => {
+test('property: one device editing alone never conflicts and ends on its latest edit', async () => {
   const arb = fc.array(fc.tuple(fc.integer({ min: 0, max: 600 }), word), { minLength: 1, maxLength: 5 });
-  check(arb, (edits) => {
+  await check(arb, (edits) => {
     const { store, setNow, taskId, base } = scenario();
     setNow(700);
     const ops: OutboxOp[] = edits.map(([minute, title], i) => ({ opId: `op_${String(i).padStart(8, '0')}`, deviceId: 'device-phone', kind: 'update_task', taskId, at: at(minute), base, body: { title } }));
@@ -141,9 +141,9 @@ test('property: one device editing alone never conflicts and ends on its latest 
 });
 
 // 5. The op kinds are a closed list.
-test('property: the HTTP schema refuses any op kind outside the closed list', () => {
+test('property: the HTTP schema refuses any op kind outside the closed list', async () => {
   const kind = fc.string({ maxLength: 20 }).filter((k) => !(OUTBOX_OP_KINDS as readonly string[]).includes(k));
-  check(kind, (k) => {
+  await check(kind, (k) => {
     const parsed = outboxBodySchema.safeParse({
       deviceId: 'device-phone', ops: [{ opId: 'op_00000001', kind: k, taskId: 't_x', at: at(0), base: null, body: {} }],
     });
@@ -156,12 +156,12 @@ test('property: the HTTP schema refuses any op kind outside the closed list', ()
 // and leave the task alone, not be read as an update. This property found that applyOne() read
 // { kind: 'delete_task', body: { title: 'x' } } as an update, renamed the task, and reported
 // 'applied'; the regression test below pins that input.
-test('property: the core refuses an op kind outside the closed list and leaves the task alone', () => {
+test('property: the core refuses an op kind outside the closed list and leaves the task alone', async () => {
   const kind = fc.oneof(
     fc.constantFrom('delete_task', 'accept_inbox', 'drop_task', 'reject_inbox', 'create_rule', 'update_goal', 'update_project'),
     fc.string({ maxLength: 12 }),
   ).filter((k) => !(OUTBOX_OP_KINDS as readonly string[]).includes(k));
-  check(kind, (k) => {
+  await check(kind, (k) => {
     const { store, setNow, taskId, base } = scenario();
     setNow(700);
     const before = store.requireTask(taskId);
@@ -181,10 +181,10 @@ test('regression: a delete_task op does not rename the task', () => {
 });
 
 // 6. An inbox suggestion is never touched by an offline op.
-test('property: no op kind changes a task that is still in the inbox', () => {
+test('property: no op kind changes a task that is still in the inbox', async () => {
   const kind = fc.constantFrom(...OUTBOX_OP_KINDS.filter((k) => k !== 'create_task'));
   const body = fc.record({ title: word, priority, body: word, projectId: fc.constant(null) }, { requiredKeys: [] });
-  check(fc.tuple(kind, body, fc.integer({ min: 0, max: 600 })), ([k, b, minute]) => {
+  await check(fc.tuple(kind, body, fc.integer({ min: 0, max: 600 })), ([k, b, minute]) => {
     const store = openStore(':memory:');
     const task = store.upsertFromSource({ sourceType: 'github', sourceId: 'item-1', title: 'From GitHub', contentHash: 'a' }).task;
     assert.equal(task.status, 'inbox');

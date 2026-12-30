@@ -5,7 +5,7 @@
 //   CC_PROPERTY_SEED=<seed> CC_PROPERTY_PATH=<path> node --test src/core/dueAt.property.test.ts
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { check, anyText } from '../dev/property.ts';
 import { dueDay, formatDue, isDateOnly, parseDueInput, toLocalDue } from './dueAt.ts';
 
@@ -22,8 +22,8 @@ const isoLocal = fc.tuple(day, hm, fc.option(fc.integer({ min: 0, max: 59 }), { 
   .map(([d, [h, m], s]) => `${d}T${pad(h)}:${pad(m)}${s === undefined ? '' : `:${pad(s)}`}`);
 const isoZoned = fc.tuple(isoLocal, zone).map(([v, z]) => `${v}${z}`);
 
-test('property: parseDueInput returns a string or refuses with "not a time of day"', () => {
-  check(anyText(), (t) => {
+test('property: parseDueInput returns a string or refuses with "not a time of day"', async () => {
+  await check(anyText(), (t) => {
     try {
       assert.equal(typeof parseDueInput(t), 'string');
     } catch (e) {
@@ -32,38 +32,38 @@ test('property: parseDueInput returns a string or refuses with "not a time of da
   });
 });
 
-test('property: a typed day and time becomes YYYY-MM-DDTHH:MM with a two-digit hour', () => {
-  check(fc.tuple(day, fc.constantFrom(' ', 'T'), hm, fc.boolean()), ([d, sep, [h, m], padded]) => {
+test('property: a typed day and time becomes YYYY-MM-DDTHH:MM with a two-digit hour', async () => {
+  await check(fc.tuple(day, fc.constantFrom(' ', 'T'), hm, fc.boolean()), ([d, sep, [h, m], padded]) => {
     const typed = `${d}${sep}${padded ? pad(h) : String(h)}:${pad(m)}`;
     assert.equal(parseDueInput(typed), `${d}T${pad(h)}:${pad(m)}`);
   });
 });
 
-test('property: formatDue is a fixed point on its own output', () => {
-  check(fc.oneof(isoLocal, isoZoned), (v) => {
+test('property: formatDue is a fixed point on its own output', async () => {
+  await check(fc.oneof(isoLocal, isoZoned), (v) => {
     assert.equal(formatDue(formatDue(v)), formatDue(v));
   });
 });
 
-test('property: formatDue leaves a value without a T alone', () => {
-  check(anyText(), (v) => {
+test('property: formatDue leaves a value without a T alone', async () => {
+  await check(anyText(), (v) => {
     if (!v.includes('T')) assert.equal(formatDue(v), v);
   });
 });
 
-test('property: toLocalDue never throws, whatever the text', () => {
-  check(fc.tuple(anyText(), fc.constantFrom(...TIMEZONES)), ([v, tz]) => { toLocalDue(v, tz); });
+test('property: toLocalDue never throws, whatever the text', async () => {
+  await check(fc.tuple(anyText(), fc.constantFrom(...TIMEZONES)), ([v, tz]) => { toLocalDue(v, tz); });
 });
 
-test('property: toLocalDue is idempotent on ISO datetimes', () => {
-  check(fc.tuple(fc.oneof(isoLocal, isoZoned), fc.constantFrom(...TIMEZONES)), ([v, tz]) => {
+test('property: toLocalDue is idempotent on ISO datetimes', async () => {
+  await check(fc.tuple(fc.oneof(isoLocal, isoZoned), fc.constantFrom(...TIMEZONES)), ([v, tz]) => {
     const once = toLocalDue(v, tz);
     assert.equal(toLocalDue(once, tz), once);
   });
 });
 
-test('property: a date-only value is its own day', () => {
-  check(fc.oneof(day, anyText(20)), (v) => {
+test('property: a date-only value is its own day', async () => {
+  await check(fc.oneof(day, anyText(20)), (v) => {
     if (isDateOnly(v)) assert.equal(dueDay(v), v);
   });
 });

@@ -6,7 +6,7 @@
 //   CC_PROPERTY_SEED=<seed> CC_PROPERTY_PATH=<path> node --test src/importer/taskText.property.test.ts
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { check, anyText } from '../dev/property.ts';
 import { MAX_IMPORT_ROWS, parseTaskText, type ImportFormat } from './taskText.ts';
 
@@ -15,12 +15,12 @@ const csvish = fc.array(fc.array(fc.string({ maxLength: 8 }), { minLength: 1, ma
   .map((rows) => `title,priority,due\n${rows.join('\n')}`);
 const input = fc.tuple(fc.oneof(anyText(), csvish), fc.constantFrom(...formats));
 
-test('property: parseTaskText never throws', () => {
-  check(input, ([t, f]) => { parseTaskText(t, f); });
+test('property: parseTaskText never throws', async () => {
+  await check(input, ([t, f]) => { parseTaskText(t, f); });
 });
 
-test('property: rows are bounded, titled, and have valid parents', () => {
-  check(input, ([t, f]) => {
+test('property: rows are bounded, titled, and have valid parents', async () => {
+  await check(input, ([t, f]) => {
     const { rows, format } = parseTaskText(t, f);
     assert.ok(format === 'csv' || format === 'lines');
     assert.ok(rows.length <= MAX_IMPORT_ROWS);
@@ -31,8 +31,8 @@ test('property: rows are bounded, titled, and have valid parents', () => {
   });
 });
 
-test('property: row lines start at 1 and never go backwards; error lines are not negative', () => {
-  check(input, ([t, f]) => {
+test('property: row lines start at 1 and never go backwards; error lines are not negative', async () => {
+  await check(input, ([t, f]) => {
     const { rows, errors } = parseTaskText(t, f);
     rows.forEach((row, i) => {
       assert.ok(row.line >= 1);
@@ -42,15 +42,15 @@ test('property: row lines start at 1 and never go backwards; error lines are not
   });
 });
 
-test('property: in lines format every title is a piece of the source text', () => {
-  check(anyText(), (t) => {
+test('property: in lines format every title is a piece of the source text', async () => {
+  await check(anyText(), (t) => {
     for (const row of parseTaskText(t, 'lines').rows) assert.ok(t.includes(row.title), `title ${JSON.stringify(row.title)} not in the text`);
   });
 });
 
-test('property: well-formed bullet lines give one row each, in order, with their titles', () => {
+test('property: well-formed bullet lines give one row each, in order, with their titles', async () => {
   const line = fc.tuple(fc.constantFrom('', '  ', '    '), fc.constantFrom('', ' ', 'x', 'X'), fc.stringMatching(/^[A-Za-z][A-Za-z0-9]{0,9}( [A-Za-z0-9]{1,6}){0,3}$/), fc.boolean());
-  check(fc.array(line, { minLength: 1, maxLength: 20 }), (list) => {
+  await check(fc.array(line, { minLength: 1, maxLength: 20 }), (list) => {
     const text = list.map(([indent, mark, title, boxed]) => `${indent}- ${boxed ? `[${mark}] ` : ''}${title}`).join('\n');
     const { rows, errors } = parseTaskText(text, 'lines');
     assert.deepEqual(errors, []);

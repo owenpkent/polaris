@@ -4,7 +4,7 @@
 // other device put it, or that does not get its way, says so.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { api, fakeApp, withServer } from './test-support.ts';
 import { RUNS, SEED } from '../dev/property.ts';
 

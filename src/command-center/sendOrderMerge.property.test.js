@@ -2,7 +2,7 @@
 // overtake each other or never arrive, and answers that are lost whole or in part. Each case in
 // sendOrderMerge.test.js was one of these once; this looks for the next one.
 import { test, expect, vi, beforeEach, afterEach } from 'vitest'
-import fc from '../../command-center/node_modules/fast-check'
+import * as fc from '../../command-center/node_modules/fast-check'
 import { REQUEST_TIMEOUT_MS, abortReads, createApiClient } from './api'
 import { memoryBackend, setCacheBackend } from './offlineCache'
 import { getOfflineState, resetOfflineStatus } from './offlineStatus'

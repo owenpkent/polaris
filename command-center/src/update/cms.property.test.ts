@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createPublicKey, generateKeyPairSync } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { check, anyText } from '../dev/property.ts';
 import { attribute, OIDS, octetString, signedData, signedMessageBlock, utcTime } from '../dev/der.ts';
 import { SIGNED_MESSAGE_BEGIN, splitSignedTag, verifySignedMessage, type PinnedPublicKey } from './cms.ts';
@@ -54,28 +54,28 @@ function verifyChecked(payload: Buffer, block: string, keys: PinnedPublicKey[] =
   return result.ok;
 }
 
-test('property: arbitrary payload and signature block text is never accepted and never throws', () => {
-  check(fc.tuple(bytes, anyText()), ([payload, block]) => {
+test('property: arbitrary payload and signature block text is never accepted and never throws', async () => {
+  await check(fc.tuple(bytes, anyText()), ([payload, block]) => {
     assert.equal(verifyChecked(payload, block), false);
   });
 });
 
-test('property: block text shaped like a signature block is never accepted and never throws', () => {
+test('property: block text shaped like a signature block is never accepted and never throws', async () => {
   const body = fc.string({ unit: fc.constantFrom(...'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/= \n'), maxLength: 300 });
-  check(fc.tuple(bytes, body), ([payload, text]) => {
+  await check(fc.tuple(bytes, body), ([payload, text]) => {
     assert.equal(verifyChecked(payload, `${SIGNED_MESSAGE_BEGIN}\n${text}\n-----END SIGNED MESSAGE-----\n`), false);
   });
 });
 
-test('property: a signature built by a signer verifies with the matching pinned key', () => {
-  check(signingChoice, (c) => {
+test('property: a signature built by a signer verifies with the matching pinned key', async () => {
+  await check(signingChoice, (c) => {
     const result = verifySignedMessage(c.payload, signedMessageBlock(build(c)), pinned);
     assert.deepEqual(result, { ok: true, signer: 'owner', hash: c.hash });
   });
 });
 
-test('property: one changed payload byte fails with the digest reason', () => {
-  check(fc.tuple(signingChoice, fc.nat(), fc.integer({ min: 1, max: 255 })), ([c, at, delta]) => {
+test('property: one changed payload byte fails with the digest reason', async () => {
+  await check(fc.tuple(signingChoice, fc.nat(), fc.integer({ min: 1, max: 255 })), ([c, at, delta]) => {
     const payload = c.payload.length > 0 ? c.payload : Buffer.from([0]);
     const block = signedMessageBlock(build({ ...c, payload }));
     const changed = Buffer.from(payload);
@@ -86,16 +86,16 @@ test('property: one changed payload byte fails with the digest reason', () => {
   });
 });
 
-test('property: one changed byte of the signature value fails', () => {
-  check(fc.tuple(signingChoice, fc.integer({ min: 0, max: 255 }), fc.integer({ min: 1, max: 255 })), ([c, at, delta]) => {
+test('property: one changed byte of the signature value fails', async () => {
+  await check(fc.tuple(signingChoice, fc.integer({ min: 0, max: 255 }), fc.integer({ min: 1, max: 255 })), ([c, at, delta]) => {
     const der = build(c);
     der[der.length - 256 + at] ^= delta;
     assert.equal(verifyChecked(c.payload, signedMessageBlock(der), onlyOwner), false);
   });
 });
 
-test('property: a flipped byte or a truncation anywhere in a valid signature never throws', () => {
-  check(fc.tuple(signingChoice, fc.nat(), fc.integer({ min: 1, max: 255 }), fc.nat()), ([c, at, delta, cut]) => {
+test('property: a flipped byte or a truncation anywhere in a valid signature never throws', async () => {
+  await check(fc.tuple(signingChoice, fc.nat(), fc.integer({ min: 1, max: 255 }), fc.nat()), ([c, at, delta, cut]) => {
     const der = build(c);
     const flipped = Buffer.from(der);
     flipped[at % flipped.length] ^= delta;
@@ -104,11 +104,11 @@ test('property: a flipped byte or a truncation anywhere in a valid signature nev
   });
 });
 
-test('property: splitSignedTag never throws and its two parts rebuild the tag', () => {
+test('property: splitSignedTag never throws and its two parts rebuild the tag', async () => {
   const tagish = fc.tuple(bytes, fc.boolean(), bytes).map(([head, withBlock, tail]) => (
     withBlock ? Buffer.concat([head, Buffer.from('\n'), Buffer.from(SIGNED_MESSAGE_BEGIN), tail]) : head
   ));
-  check(fc.oneof(bytes, tagish), (raw) => {
+  await check(fc.oneof(bytes, tagish), (raw) => {
     const split = splitSignedTag(raw);
     if (split === null) return;
     assert.ok(split.signatureBlock.startsWith(SIGNED_MESSAGE_BEGIN));

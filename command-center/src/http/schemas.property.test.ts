@@ -6,7 +6,7 @@
 //   CC_PROPERTY_SEED=<seed> CC_PROPERTY_PATH=<path> node --test src/http/schemas.property.test.ts
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { check } from '../dev/property.ts';
 import * as schemas from './schemas.ts';
 
@@ -18,18 +18,18 @@ test('property: there are schemas to check', () => {
 });
 
 for (const [name, schema] of parsers) {
-  test(`property: ${name} answers any JSON value with a result`, () => {
-    check(fc.jsonValue(), (v) => { assert.equal(typeof schema.safeParse(v).success, 'boolean'); });
+  test(`property: ${name} answers any JSON value with a result`, async () => {
+    await check(fc.jsonValue(), (v) => { assert.equal(typeof schema.safeParse(v).success, 'boolean'); });
   });
-  test(`property: ${name} answers any value at all with a result`, () => {
-    check(fc.anything(), (v) => { assert.equal(typeof schema.safeParse(v).success, 'boolean'); });
+  test(`property: ${name} answers any value at all with a result`, async () => {
+    await check(fc.anything(), (v) => { assert.equal(typeof schema.safeParse(v).success, 'boolean'); });
   });
 }
 
 // The coverage-guided fuzzer (fuzz/) does not instrument zod, so this check lives here, not there.
 for (const [name, schema] of parsers) {
-  test(`property: ${name} accepts its own output, so what a route stores is what the schema allows`, () => {
-    check(fc.jsonValue(), (v) => {
+  test(`property: ${name} accepts its own output, so what a route stores is what the schema allows`, async () => {
+    await check(fc.jsonValue(), (v) => {
       const result = schema.safeParse(v) as { success: boolean; data?: unknown };
       if (result.success) assert.ok(schema.safeParse(result.data).success, `${name} refuses its own output for ${JSON.stringify(v)}`);
     });
