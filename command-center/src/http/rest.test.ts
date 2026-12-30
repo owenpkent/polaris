@@ -1071,6 +1071,74 @@ test('a project change that arrives after a later choice of section does not spl
   });
 });
 
+// Issue #252. The PC selects project A again and then moves the task to No section, and the move
+// overtakes the PATCH. The PATCH then finds the project as it asked and its section already set by
+// the move, so it holds the project alone. A phone's offline edit to another project and one of
+// its sections, made between the two arrivals, is newer than the move and older than the PATCH:
+// its project loses, and its section must lose with it, not land in a project it is not part of.
+test('a queued edit whose project loses does not leave its section behind in the other project', async (t) => {
+  const app = fakeApp();
+  t.after(() => app.close());
+  const { store } = app;
+  const [a, b] = ['A', 'B'].map((name) => store.createProject({ name }, 'human'));
+  const a1 = store.ensureSection(a.id, 'A1');
+  const b1 = store.ensureSection(b.id, 'B1');
+  await withServer(app, {}, async (base) => {
+    for (const kind of ['update_task', 'move_task'] as const) {
+      const task = store.createTask({ title: kind, projectId: a.id, sectionId: a1.id }, 'human');
+      const pc = `deviceId=device-pc-0001&opId=pc_${kind}`;
+      const moved = await api(base, 'POST', `/api/tasks/${task.id}/move?${pc}_02&after=pc_${kind}_01`, { section: null });
+      assert.equal(moved.status, 200);
+      const at = store.timestamp();
+      const again = await api(base, 'PATCH', `/api/tasks/${task.id}?${pc}_01`, { projectId: a.id, sectionId: null });
+      assert.equal(again.status, 200);
+      assert.deepEqual([again.json.task.projectId, again.json.task.sectionId], [a.id, null]);
+      const body = kind === 'update_task' ? { projectId: b.id, sectionId: b1.id } : { project: b.id, section: b1.id };
+      const ops = [{ opId: `phone_${kind}_01`, kind, taskId: task.id, at, base: task.updatedAt, body }];
+      const [r] = (await api(base, 'POST', '/api/outbox', { deviceId: 'device-phone-01', ops })).json.results;
+      const now = store.requireTask(task.id);
+      assert.deepEqual([now.projectId, now.sectionId], [a.id, null], `${kind}: the place is whole`);
+      assert.equal(r.status, 'conflict', kind);
+      assert.deepEqual(
+        r.conflicts.filter((c: { field: string }) => c.field === 'projectId' || c.field === 'sectionId'),
+        [{ field: 'projectId', kept: a.id, discarded: b.id }, { field: 'sectionId', kept: null, discarded: b1.id }],
+        `${kind}: both halves are reported as lost`,
+      );
+    }
+  });
+});
+
+// The same guarantee with no race in it: the store refuses a section of a project the task is not
+// in and is not being given, whoever asks, so no caller's sums can leave the two apart.
+test('a section of another project is refused: live, replayed, and in the store', async (t) => {
+  const app = fakeApp();
+  t.after(() => app.close());
+  const { store } = app;
+  const [a, b] = ['A', 'B'].map((name) => store.createProject({ name }, 'human'));
+  const a1 = store.ensureSection(a.id, 'A1');
+  const b1 = store.ensureSection(b.id, 'B1');
+  const task = store.createTask({ title: 'Placed', projectId: a.id, sectionId: a1.id }, 'human');
+  const place = () => [store.requireTask(task.id).projectId, store.requireTask(task.id).sectionId];
+  await withServer(app, {}, async (base) => {
+    for (const body of [{ sectionId: b1.id }, { projectId: a.id, sectionId: b1.id }, { projectId: b.id, sectionId: a1.id }]) {
+      const live = await api(base, 'PATCH', `/api/tasks/${task.id}`, body);
+      assert.equal(live.status, 400, JSON.stringify(body));
+      assert.match(live.json.error.message, /section does not belong/);
+      assert.deepEqual(place(), [a.id, a1.id]);
+    }
+    // Replayed, a pair that does not go together is refused whole, with the reason.
+    const ops = [{ opId: 'pair_op_0001', kind: 'update_task', taskId: task.id, at: store.timestamp(), base: task.updatedAt, body: { projectId: b.id, sectionId: a1.id, priority: 'high' } }];
+    const [r] = (await api(base, 'POST', '/api/outbox', { deviceId: 'device-phone-01', ops })).json.results;
+    assert.equal(r.status, 'rejected');
+    assert.match(r.error, /section does not belong/);
+    assert.deepEqual([...place(), store.requireTask(task.id).priority], [a.id, a1.id, 'none']);
+  });
+  assert.throws(() => store.updateTask(task.id, { sectionId: b1.id }, 'human'), /section does not belong/);
+  assert.throws(() => store.updateTask(task.id, { sectionId: 's_missing' }, 'human'), /section s_missing not found/);
+  // A section that goes with the project asked for, or with the one the task has, is taken.
+  assert.deepEqual([store.updateTask(task.id, { projectId: b.id, sectionId: b1.id }, 'human').sectionId, store.updateTask(task.id, { sectionId: null }, 'human').projectId], [b1.id, b.id]);
+});
+
 test("a queued Board move weighs its section's project against another device's choice of project", async (t) => {
   const app = fakeApp();
   t.after(() => app.close());

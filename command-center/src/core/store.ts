@@ -648,6 +648,13 @@ export class Store {
       if (patch.projectId !== undefined && patch.projectId !== before.projectId && patch.sectionId === undefined && before.sectionId) {
         if (this.projectOfSection(before.sectionId) !== patch.projectId) patch = { ...patch, sectionId: null };
       }
+      // And a section of a project the task will not be in is refused, as in moveTask: whatever a
+      // caller worked out, the stored section belongs to the stored project.
+      if (patch.sectionId) {
+        const owner = this.projectOfSection(patch.sectionId);
+        if (owner === undefined) throw new NotFoundError(`section ${patch.sectionId} not found`);
+        if (owner !== (patch.projectId !== undefined ? patch.projectId : before.projectId)) throw new ValidationError('section does not belong to the task\'s project');
+      }
 
       // Finishing a task is not a field write. It stamps completed_at, emits task.completed (which
       // is what rules trigger on and what the history shows) and spawns the next occurrence of a

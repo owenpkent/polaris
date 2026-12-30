@@ -200,6 +200,10 @@ interface Merged {
  */
 function wholePlace(store: Store, task: Task, wanted: Record<string, Json>): Record<string, Json> {
   const { projectId, sectionId } = wanted;
+  // A pair that does not go together is refused whole, as the store refuses it live. Unchecked, the
+  // section could match the one the task has and drop out of the merge, leaving the project to apply.
+  const owner = sectionId ? store.projectOfSection(sectionId as string) : undefined;
+  if (owner !== undefined && projectId !== undefined && owner !== projectId) throw new ValidationError('section does not belong to the task\'s project');
   if (projectId !== undefined) wanted = { projectId, ...wanted };
   if (sectionId && projectId === undefined) return { projectId: store.projectOfSection(sectionId as string) ?? task.projectId, ...wanted };
   if (projectId !== undefined && sectionId === undefined && task.sectionId && store.projectOfSection(task.sectionId) !== projectId) return { ...wanted, sectionId: null };
@@ -229,6 +233,21 @@ function mergeFields(store: Store, task: Task, op: OutboxOp, editedAt: string, w
     } else {
       conflicts.push({ field, kept: current, discarded: value });
     }
+  }
+  // A section goes with its project. The two are weighed one by one above, and the project can
+  // lose where the section wins: a live edit that found the project already as it asked holds the
+  // project alone, when its section was set by a later edit of its own (applyOnlineOnce). A section
+  // of a project the task will not be in cannot be applied: the two lose together, and it says so.
+  const project = apply.projectId !== undefined ? apply.projectId : task.projectId;
+  const section = apply.sectionId;
+  if (section && store.projectOfSection(section as string) !== project) {
+    const kept = task.sectionId && store.projectOfSection(task.sectionId) === project ? task.sectionId : null;
+    if (kept === task.sectionId) delete apply.sectionId;
+    else apply.sectionId = null;
+    const lost: OutboxConflict = { field: 'sectionId', kept, discarded: section };
+    const at = conflicts.findIndex((c) => c.field === 'sectionId');
+    if (at >= 0) conflicts[at] = lost;
+    else conflicts.push(lost);
   }
   return { apply, conflicts, held: editedFields(Object.fromEntries(held.map((f) => [f, wanted[f] ?? null]))) };
 }
