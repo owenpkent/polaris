@@ -9,7 +9,7 @@ on top of the keyboard (src/keyboard.js).
 
 The app (mobile/) uses Capacitor's SystemBars plugin with `insetsHandling: css` set in mobile/capacitor.config.json, and
 index.html sets `viewport-fit=cover`. What the plugin then does depends on the phone's WebView
-version (`initWindowInsetsListener` in `@capacitor/android`'s SystemBars.java, Capacitor 9.1):
+version (`initWindowInsetsListener` in `@capacitor/android`'s SystemBars.java, Capacitor 9.2):
 
 - **WebView 140 or newer:** the page runs edge to edge, under the status bar and the navigation
   bar, and the WebView fills `env(safe-area-inset-*)` with their sizes. The page has to pad for
