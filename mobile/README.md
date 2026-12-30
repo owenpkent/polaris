@@ -8,6 +8,8 @@ An Android shell around the dashboard, built with Capacitor. The app bundles the
 - Node 24 or newer, which Capacitor 9's command line needs.
 
 The app installs on Android 8.0 (API 26) and newer. Capacitor 9 needs that: it was Android 7.0 (API 24) under Capacitor 8.
+
+A phone on Android 7 that already has the app (3.3.0 or older) keeps it, but cannot take a newer one, and its updater does not know that: it downloads each new release, cannot read it as a package, discards it with a message about the signature although the APK is signed correctly, and tries again at the next check. On such a phone, turn off Settings, App update, Check for app updates automatically, and let any waiting edits be sent before moving to another device. The first release built with Capacitor 9 says this in its CHANGELOG.md entry.
 - A JDK 21. `npm run apk` uses `JAVA_HOME` if it has `javac`, else the JDK bundled with Android Studio. A plain runtime (the Adoptium JRE that `java` on the PATH often is, and Debian's `openjdk-21-jre`) fails with "does not provide the required capabilities: [JAVA_COMPILER]" or "No JDK with javac found".
 - The dashboard built: `npm run build` at the repo root.
 - A server the phone can reach over HTTPS, with the app's origin allowed:
