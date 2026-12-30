@@ -1132,6 +1132,21 @@ test('a section of another project is refused: live, replayed, and in the store'
     assert.equal(r.status, 'rejected');
     assert.match(r.error, /section does not belong/);
     assert.deepEqual([...place(), store.requireTask(task.id).priority], [a.id, a1.id, 'none']);
+    // So is a section that does not exist (a stale id in a queue), with a project or alone: nothing
+    // of the edit is applied, the task is as it was to the last field, and sent again it is a duplicate
+    // of the refusal, with the reason.
+    // Review of #265: the unknown section once looked like a choice that lost, and the rest was applied.
+    const whole = store.requireTask(task.id);
+    for (const [n, body] of [{ projectId: b.id, sectionId: 's_missing', priority: 'high' }, { sectionId: 's_missing', priority: 'high' }].entries()) {
+      const stale = [{ opId: `stale_op_000${n}`, kind: 'update_task', taskId: task.id, at: store.timestamp(), base: task.updatedAt, body }];
+      for (const status of ['rejected', 'duplicate']) {
+        const [answer] = (await api(base, 'POST', '/api/outbox', { deviceId: 'device-phone-01', ops: stale })).json.results;
+        assert.deepEqual([answer.status, answer.error], [status, 'section s_missing not found'], JSON.stringify(body));
+        assert.deepEqual(store.requireTask(task.id), whole);
+      }
+      assert.equal((await api(base, 'PATCH', `/api/tasks/${task.id}`, body)).status, 404);
+      assert.deepEqual(store.requireTask(task.id), whole);
+    }
   });
   assert.throws(() => store.updateTask(task.id, { sectionId: b1.id }, 'human'), /section does not belong/);
   assert.throws(() => store.updateTask(task.id, { sectionId: 's_missing' }, 'human'), /section s_missing not found/);

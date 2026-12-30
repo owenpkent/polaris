@@ -202,10 +202,13 @@ function wholePlace(store: Store, task: Task, wanted: Record<string, Json>): Rec
   const { projectId, sectionId } = wanted;
   // A pair that does not go together is refused whole, as the store refuses it live. Unchecked, the
   // section could match the one the task has and drop out of the merge, leaving the project to apply.
+  // And so is a section that does not exist (a stale id): below it would look like a choice that
+  // lost to another project, and the rest of the edit would be applied without it.
   const owner = sectionId ? store.projectOfSection(sectionId as string) : undefined;
+  if (sectionId && owner === undefined) throw new NotFoundError(`section ${String(sectionId)} not found`);
   if (owner !== undefined && projectId !== undefined && owner !== projectId) throw new ValidationError('section does not belong to the task\'s project');
   if (projectId !== undefined) wanted = { projectId, ...wanted };
-  if (sectionId && projectId === undefined) return { projectId: store.projectOfSection(sectionId as string) ?? task.projectId, ...wanted };
+  if (owner !== undefined && projectId === undefined) return { projectId: owner, ...wanted };
   if (projectId !== undefined && sectionId === undefined && task.sectionId && store.projectOfSection(task.sectionId) !== projectId) return { ...wanted, sectionId: null };
   return wanted;
 }
