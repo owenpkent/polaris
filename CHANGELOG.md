@@ -3,6 +3,61 @@
 Each release is a signed tag `vX.Y.Z` (docs/releases.md). An entry names any schema migration it
 carries, because `cc update` snapshots the database before one and a rollback restores it.
 
+## 3.4.0 (2026-12-30)
+
+No migration.
+
+Before updating a server: if `CC_API_TOKEN`, `CC_MCP_TOKEN` or `CC_MCP_READONLY_TOKEN` is set to
+fewer than 32 characters, the daemon and `cc serve` now refuse to start, with one line that names
+the variable. Through `cc update` that shows as an update that rolls back, because the new daemon
+never answers its health check, and `cc update --auto` tries again on later runs with the same
+result. The reason is in the daemon's own log, not in the update status. First unset the variable
+to use the generated token, or set a longer random value.
+
+The Android app now needs Android 8.0 or newer, where it was 7.0. A phone on Android 7 keeps the
+app it has (3.3.0 or older) but cannot take this one, and its updater does not know that: it
+downloads each new release, cannot read it as a package, discards it with a message about the
+signature although the APK is signed correctly, and tries again at the next check. On such a
+phone, turn off Settings, App update, Check for app updates automatically, and let any waiting
+edits be sent before moving to another device.
+
+- A new task from the phone's New task sheet (the floating New task button, the Android app, and
+  a share) is due today by default, as Add task on a wide screen already was. Before, it landed
+  in the collapsed No due date group. No date is one chip away, and a draft that was kept keeps
+  the date it had.
+- On a phone, the room above the open keyboard goes to what you are typing: the top bar scrolls
+  away with the page, the task panel starts at the top of the screen, a sheet may use the full
+  height, and toasts sit just above the keyboard. The New task sheet's Cancel and Create are now
+  a footer that stays at the bottom of the sheet while the fields scroll.
+- The Android app gets back to the server after the phone's network changes (Tailscale switched
+  on, for one) without being closed and reopened. Every request now has a deadline, so one that
+  hangs on a dead route no longer holds up everything behind it, and the dashboard asks the
+  server again when the network comes back, when the page or the app comes to the front, and
+  every 10 seconds while offline. The Offline strip has a Try again button, and in the app
+  pulling down at the top of a page checks the server and reloads what is showing. The app now
+  holds the network state permission, which Android grants without a prompt: it is what tells
+  the app's WebView that the network changed, and no code of ours reads the network state.
+- An edit whose save got no answer in time is kept and sent later, and the order of your edits to
+  a task is kept when one of them arrives late: the page tells the server which edit came first,
+  and clocks decide only between different tabs or devices. This needs the server on 3.4.0 too.
+  Against an older server the app still sends the edits in order, with the limits listed in pull
+  request #250.
+- A task's section always belongs to its project. Two devices changing a task's project and
+  section at once could leave it in one project with a section of another; the section now loses
+  with its project, and an edit that names a section of a project the task is not in is refused.
+- The due date calendar fills its last week with the first days of the next month. They are
+  muted and can be picked.
+- The check of a presented token takes the same time whatever the length of the guess.
+- Security and dependency updates: Capacitor 9.2.1 in the Android app (its native bridge now
+  takes calls only from the app's own page, GHSA-7h4g-wwcm-g79w), hono 4.13.28 in the server,
+  and fixes for seven advisories in development-only tools (tar, minimatch, semver, glob), with
+  newer versions of other tools and GitHub Actions.
+- Documents: a sweep against the code after 3.3.0 corrected statements in seven documents.
+- For contributors: a vulnerability scan in CI counts only if the pinned scanner release ran,
+  read every lockfile, and finished its lookup, and the weekly scan now fails on a finding;
+  property tests run on fast-check 5 with every run awaited; the top bar check is one test a
+  view; and a completed task's late refresh no longer reaches a later dashboard test.
+
 ## 3.3.0 (2026-12-08)
 
 No migration.
