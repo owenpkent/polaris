@@ -145,7 +145,10 @@ describe('how the scanner is run', () => {
   })
 
   test('the version is read from what the scanner prints, as a tag', () => {
-    // What 2.8.1 prints.
+    // What the 2.8.1 action image prints, then what the 2.8.1 release binary prints.
+    expect(parseVersion('osv-scanner version: 2.8.1_GHAction\nosv-scalibr version: 0.5.4\ncommit: 1ee9155198d8701459969e99cf07c9520a7f2111\n')).toBe('v2.8.1')
+    expect(parseVersion('osv-scanner version: 2.8.0_GHAction\n')).toBe('v2.8.0')
+    expect(parseVersion('osv-scanner version: 2.8.1_Other\n')).toBe('v2.8.1_Other')
     expect(parseVersion('osv-scanner version: 2.8.1\nosv-scalibr version: 0.5.4\ncommit: 1ee9155198d8701459969e99cf07c9520a7f2111\n')).toBe('v2.8.1')
     expect(parseVersion('osv-scanner version: 2.8.1\r\n')).toBe('v2.8.1')
     expect(parseVersion('osv-scalibr version: 0.5.4\n')).toBe(null)

@@ -91,10 +91,12 @@ export function versionArgs() {
   return ['run', '--rm', '--network=none', '--entrypoint=osv-scanner', SCANNER_IMAGE, '--version']
 }
 
-// The scanner's version as a tag (`v2.8.1`) from what `--version` prints, or null.
+// The scanner's version as a tag (`v2.8.1`) from what `--version` prints, or null. The action
+// image is built to say `2.8.1_GHAction` (upstream's .goreleaser.yml), where the release
+// binaries say `2.8.1`; both are that release.
 export function parseVersion(text) {
   const found = /^osv-scanner version:[ \t]*(\S+)[ \t]*$/m.exec(text ?? '')
-  return found ? `v${found[1]}` : null
+  return found ? `v${found[1].replace(/_GHAction$/, '')}` : null
 }
 
 // True when `path` is `folder` or anywhere under it.
