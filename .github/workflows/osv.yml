@@ -3,27 +3,26 @@
 # report-only from 2026-10-06, when main carried 36 known findings and a run that is always
 # red stops being read, until those were cleared (2026-12-30).
 #
-# It also fails when the scan did not read all three lockfiles. Since OSV-Scanner 2.8.1 a scan
-# that cannot read one of them still writes what it found in the others, and a report of part
-# of the tree that looks like a report of all of it is worse than a red run. So the scan runs
-# with `--all-packages`, which lists every package of every source it read, and the job fails
-# unless the results name each lockfile as a source with packages in it (the same rule as
-# osv-diff.yml, where the reason is given in full). That check is why this is the scan
-# sequence of google/osv-scanner-action's reusable workflow written out, not a call to it: the
-# reusable workflow only checks that a result file exists. It also means this job no longer
-# needs the `security-events: write` permission that workflow asks of its caller.
+# It also fails when the scan does not count: when it did not read all three lockfiles, or did
+# not finish checking them against the advisory database. A report of part of the tree, or of
+# packages that were never looked up, reads like a clean one. The scan is run by
+# scripts/osv-scan.mjs, the same script and the same rule as the pull request gate (the rule is
+# at the top of the script), which is why this is not a call to google/osv-scanner-action's
+# reusable workflow: that workflow only checks that a result file exists. It also means this job
+# does not need the `security-events: write` permission that workflow asks of its caller.
+# Nothing is uploaded to code scanning (the reusable workflow was called with
+# `upload-sarif: false` too); the findings are in the job log.
 #
 # The pull request gate (fail only on an advisory the pull request introduces) is the `osv` job
-# in test.yml, so that the one `Tests` check covers it; its steps are in osv-diff.yml. Keep the
-# scanner version and the lockfile list here in step with osv-diff.yml.
+# in test.yml, so that the one `Tests` check covers it; its steps are in osv-diff.yml.
 #
 # What is scanned: the three npm lockfiles (dashboard, command-center, mobile). Gradle is not
 # scanned; Capacitor pins the Android versions.
 #
 # When the report step fails: read its log for the package and the fixed version, update the
 # lockfile (Dependabot opens most of these). A finding with no fix, or one that does not apply,
-# is the owner's call. When the check before it fails: the scan did not finish, and the scan
-# step's log says which lockfile it could not read.
+# is the owner's call. When the scan step fails: the scan broke, and its log has the scanner's
+# exit code and what it printed. An advisory service that was out of reach is a re-run.
 name: Vulnerabilities
 
 on:
@@ -34,11 +33,6 @@ on:
 permissions:
   contents: read
 
-env:
-  # What the scan must have read. Keep in step with the --lockfile lines below and with
-  # osv-diff.yml.
-  LOCKFILES: package-lock.json command-center/package-lock.json mobile/package-lock.json
-
 jobs:
   full:
     name: Every known vulnerability in the tree
@@ -48,47 +42,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      # The scanner exits non-zero when it finds something and when the scan breaks, so its
-      # outcome is not judged here; the next step decides whether the scan finished.
+      # Fails when the scan does not count, never for what it found: that is the next step's.
+      # The results go to the one folder under $RUNNER_TEMP that the reporter, a Docker
+      # container action, can see, as /github/home.
       - name: Scan the three lockfiles
-        id: scan
-        uses: google/osv-scanner-action/osv-scanner-action@b063649de1d90608953d3544d68935524358a428 # v2.8.1
-        continue-on-error: true
-        with:
-          scan-args: |-
-            --format=json
-            --all-packages
-            --output=results.json
-            --lockfile=package-lock.json
-            --lockfile=command-center/package-lock.json
-            --lockfile=mobile/package-lock.json
-      - name: Check that the scan read every lockfile
-        env:
-          SCAN_OUTCOME: ${{ steps.scan.outcome }}
-        run: |
-          if [ ! -s results.json ]; then
-            echo "::error::The scan wrote no results (outcome: $SCAN_OUTCOME). See the scan step for the cause."
-            exit 1
-          fi
-          echo "the scan read:"
-          jq -r '.results[]? | "  \(.source.path) (\((.packages // []) | length) packages)"' results.json || true
-          status=0
-          for lockfile in $LOCKFILES; do
-            # The scanner names a source by its path in the container, where the checkout is
-            # /github/workspace.
-            if ! jq -e --arg path "/github/workspace/$lockfile" \
-                 '[.results[]? | select(.source.path == $path and ((.packages // []) | length) > 0)] | length > 0' results.json > /dev/null; then
-              echo "::error::The scan did not read $lockfile (outcome: $SCAN_OUTCOME), so this is not a report on the whole tree. See the scan step for the cause."
-              status=1
-            fi
-          done
-          exit "$status"
-      # Prints every finding in the log, and fails on one.
-      - name: Report every known vulnerability
+        run: node scripts/osv-scan.mjs scan --results "$RUNNER_TEMP/_github_home/results.json"
+      - name: Report every known vulnerability, and fail on one
         uses: google/osv-scanner-action/osv-reporter-action@b063649de1d90608953d3544d68935524358a428 # v2.8.1
         with:
           scan-args: |-
-            --output=results.sarif
-            --new=results.json
+            --output=/github/home/results.sarif
+            --new=/github/home/results.json
             --gh-annotations=false
             --fail-on-vuln=true

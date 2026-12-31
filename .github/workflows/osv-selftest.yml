@@ -1,5 +1,5 @@
 # Regression for the pull request vulnerability gate (osv-diff.yml, called by the `osv` job in
-# test.yml). It runs the gate's own steps three times on main's lockfiles:
+# test.yml). It runs the gate's own steps four times on main's lockfiles, with the real scanner:
 #
 # - `canary`: the head tree gets a lockfile entry for lodash 4.17.20 (GHSA-35jh-r3h4-6jhm) and
 #   symlinks from every result file name to old-results.json, which is what defeated the
@@ -10,14 +10,26 @@
 #   Since OSV-Scanner 2.8.1 such a scan still writes the results of the two it could read. It
 #   passes only if the gate refused the head scan for not reading that lockfile, and for
 #   nothing else, and the reporter did not run. A head scan that wrote nothing does not pass.
+# - `unchecked`: the head scan runs with no network, so it reads all three lockfiles and its
+#   advisory lookup then fails. Its report lists every package with no findings, like a clean
+#   one. It passes only if the head scan read every lockfile and was refused all the same, for
+#   the scanner's exit code and the error it logged, and the reporter did not run.
 #
-# Runs weekly after the full scan, on demand, and on any pull request that changes either file.
-# It is not part of the `Tests` check: on a pull request that changes the gate, read it there.
+# What the scanner cannot be made to do here (find something and log an error in the same run)
+# is covered with the rest of the rule in scripts/osv-scan.test.js, in the fast suite.
 #
-# When `canary` fails: the gate would let a new advisory through. When `incomplete` fails: it
-# would clear a pull request on a scan of part of the tree. Do not merge a change to
-# osv-diff.yml until both pass. If the advisory itself was withdrawn or renamed, pick another
-# package with a permanent advisory and update FIXTURE_ADVISORY in osv-diff.yml.
+# Runs weekly after the full scan, on demand, and on any pull request that changes the gate, the
+# scan script, or itself. It is not part of the `Tests` check: on a pull request that changes
+# the gate, read it there.
+#
+# When `canary` fails: the gate would let a new advisory through. When `incomplete` or
+# `unchecked` fails: it would clear a pull request on a scan that did not finish. Do not merge a
+# change to osv-diff.yml or scripts/osv-scan.mjs until all four pass. If the advisory itself was
+# withdrawn or renamed, pick another package with a permanent advisory and update
+# FIXTURE_ADVISORY in osv-diff.yml. If a new scanner version reports a broken scan differently
+# (another exit code, no partial report), `incomplete` or `unchecked` fails on the pull request
+# that moves the pin: read the scan step's log and update PLANTED in the script to what the
+# scanner now does, once it is clear the gate still refuses the scan.
 name: Vulnerability gate self-test
 
 on:
@@ -29,6 +41,7 @@ on:
     paths:
       - '.github/workflows/osv-diff.yml'
       - '.github/workflows/osv-selftest.yml'
+      - 'scripts/osv-scan.mjs'
 
 permissions:
   contents: read
@@ -58,3 +71,12 @@ jobs:
       head_sha: ${{ github.event.pull_request.head.sha || github.sha }}
       unreadable: true
       expect: incomplete
+
+  unchecked:
+    name: Refuses a scan whose advisory lookup failed
+    uses: ./.github/workflows/osv-diff.yml
+    with:
+      base_ref: ${{ github.base_ref || 'main' }}
+      head_sha: ${{ github.event.pull_request.head.sha || github.sha }}
+      offline: true
+      expect: unchecked

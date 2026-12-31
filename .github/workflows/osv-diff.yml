@@ -1,47 +1,56 @@
 # Known-vulnerability gate for pull requests: fails only on an advisory the pull request
 # introduces. Called by the `osv` job in test.yml (the real gate) and by osv-selftest.yml (the
 # regression that proves the gate still catches what it should). The scanner (Google's
-# OSV-Scanner, pinned to the same version osv.yml uses for the weekly full scan) runs on the merge
-# base and on the pull request head, and the reporter compares the two, so a finding that is
-# already in main never blocks an unrelated change, and one that main fixed after this branch was
-# cut is not charged to it either. What is scanned: the three npm lockfiles (dashboard,
-# command-center, mobile). Gradle is not scanned; Capacitor pins the Android versions.
+# OSV-Scanner, the same version osv.yml uses for the weekly full scan) runs on the merge base and
+# on the pull request head, and the reporter compares the two, so a finding that is already in
+# main never blocks an unrelated change, and one that main fixed after this branch was cut is not
+# charged to it either. What is scanned: the three npm lockfiles (dashboard, command-center,
+# mobile). Gradle is not scanned; Capacitor pins the Android versions.
 #
-# This is the scan sequence of google/osv-scanner-action's reusable pull request workflow,
-# written out here instead of called, for one reason: that workflow writes both result files
-# inside the checkout, between its two checkouts. A pull request that adds a symlink
-# `new-results.json -> old-results.json` makes the second scan overwrite the first, and the
-# diff then reports nothing new. Here the results live outside the checkout, in a folder under
-# $RUNNER_TEMP that the tree cannot reach. The scanner and the reporter are Docker container
-# actions, and the runner mounts exactly one folder under $RUNNER_TEMP into such a container:
-# $RUNNER_TEMP/_github_home, as /github/home (the container's HOME). The scanner writes there
-# by the container path, and the check after the scans looks for the files by the runner path,
-# so if a runner change ever broke that mapping the job would fail rather than compare the
-# wrong files. The second checkout is a fresh actions/checkout, which cleans the tree
-# (git clean -ffdx, reset --hard) before the head is scanned. No SARIF upload, so no
-# security-events permission; the findings are read from the job log and the annotations on
-# the pull request.
+# Both scans are run by scripts/osv-scan.mjs, not by google/osv-scanner-action. A scan counts
+# only if it read all three lockfiles and finished checking them against the advisory database,
+# and the action gives a workflow neither the scanner's exit code nor its output, which is what
+# tells a finished scan from one that broke after writing a report that looks whole. The rule,
+# and the three ways a broken scan was once taken for a finished one, are at the top of that
+# script; its tests are scripts/osv-scan.test.js, in the fast suite. The reporter runs only on
+# two scans that count: a diff of anything less says nothing about the pull request.
 #
-# A scan counts only if it read all three lockfiles. Since OSV-Scanner 2.8.1 a scan that cannot
-# read one of them still writes what it found in the others before it exits with an error, so a
-# result file that exists and is not empty no longer shows that the scan finished, and the
-# reporter would call a pull request clean on two lockfiles out of three. The scanner's exit
-# code would tell the two apart, but a container action gives a workflow only success or
-# failure, and "found something" is a failure too. So both scans run with `--all-packages`,
-# which lists every package of every source it read, vulnerable or not, and the job fails
-# unless each result file names each of the three lockfiles as a source with packages in it.
+# The script is taken from the commit this workflow file is from and copied out of the checkout
+# before any other tree is checked out, so the base scan is not run by the base's copy of it.
 #
-# `fixture`, `unreadable` and `expect` are for osv-selftest.yml only. With `unreadable`, one
-# lockfile in the head tree is replaced by text that is not a lockfile, and with
-# `expect: incomplete` the job passes only if the scan was refused as incomplete. With `fixture`, the head tree gets what
-# a hostile pull request would add: a lockfile entry for a package with a known advisory, and
-# symlinks from every result file name to old-results.json at the top of the checkout. With
-# `expect: introduced`, the job passes only if the reporter failed and the head results name
-# that advisory while the base results do not. The gate itself leaves both at their defaults.
+# The result files live outside the checkout, in a folder under $RUNNER_TEMP that the tree
+# cannot reach, and the scanner sees the checkout read-only. This is why the sequence of
+# google/osv-scanner-action's reusable pull request workflow is written out here instead of
+# called: that workflow writes both result files inside the checkout, between its two checkouts,
+# and a pull request that adds a symlink `new-results.json -> old-results.json` makes the second
+# scan overwrite the first, so the diff reports nothing new. The reporter is a Docker container
+# action, and the runner mounts exactly one folder under $RUNNER_TEMP into such a container:
+# $RUNNER_TEMP/_github_home, as /github/home (the container's HOME). The scanner writes there,
+# and the reporter reads the files by the container path, so if a runner change ever broke that
+# mapping the reporter would fail rather than compare the wrong files. The second checkout is a
+# fresh actions/checkout, which cleans the tree (git clean -ffdx, reset --hard) before the head
+# is scanned. No SARIF upload, so no security-events permission; the findings are read from the
+# job log and the annotations on the pull request.
+#
+# `fixture`, `unreadable`, `offline` and `expect` are for osv-selftest.yml only; the gate leaves
+# them at their defaults.
+# - `fixture` gives the head tree what a hostile pull request would add: a lockfile entry for a
+#   package with a known advisory, and symlinks from every result file name to old-results.json
+#   at the top of the checkout. With `expect: introduced`, the job passes only if the reporter
+#   failed and the head results name that advisory while the base results do not.
+# - `unreadable` replaces one lockfile in the head tree with text that is not a lockfile. With
+#   `expect: incomplete`, the job passes only if the head scan was refused for not reading that
+#   lockfile, and for nothing else.
+# - `offline` runs the head scan with no network, so the lockfiles are read and the advisory
+#   lookup then fails. With `expect: unchecked`, the job passes only if the head scan read every
+#   lockfile and was refused all the same.
 #
 # When this fails: read the log for the package and the fixed version, update the lockfile
 # (Dependabot opens most of these), and re-run. A finding with no fix, or one that does not
-# apply, is the owner's call: say why in the pull request.
+# apply, is the owner's call: say why in the pull request. If a scan step says the scan does not
+# count, the scan broke: its log has the scanner's exit code and what it printed. An advisory
+# service that was out of reach is a re-run; a lockfile that does not parse is the pull request's
+# to fix.
 name: New vulnerabilities
 
 on:
@@ -63,8 +72,12 @@ on:
         description: Self-test only. Replace one lockfile in the head tree with text that is not a lockfile.
         type: boolean
         default: false
+      offline:
+        description: Self-test only. Run the head scan with no network, so the advisory lookup fails after the lockfiles are read.
+        type: boolean
+        default: false
       expect:
-        description: Self-test only. `none` (the gate), `introduced` (the head must add the fixture advisory), or `incomplete` (the head scan must be refused for not reading every lockfile).
+        description: Self-test only. `none` (the gate), `introduced` (the head must add the fixture advisory), `incomplete` (the head scan must be refused for not reading one lockfile), or `unchecked` (it must be refused for a failed advisory lookup).
         type: string
         default: none
 
@@ -74,9 +87,6 @@ permissions:
 env:
   # The advisory the fixture plants: lodash before 4.17.21, command injection in template.
   FIXTURE_ADVISORY: GHSA-35jh-r3h4-6jhm
-  # What every scan must have read. Keep in step with the --lockfile lines of both scans and
-  # with osv.yml.
-  LOCKFILES: package-lock.json command-center/package-lock.json mobile/package-lock.json
 
 jobs:
   scan:
@@ -89,13 +99,38 @@ jobs:
           EXPECT: ${{ inputs.expect }}
           FIXTURE: ${{ inputs.fixture }}
           UNREADABLE: ${{ inputs.unreadable }}
+          OFFLINE: ${{ inputs.offline }}
         run: |
           case "$EXPECT" in
             none) ;;
             introduced) [ "$FIXTURE" = "true" ] || { echo "::error::expect: introduced needs fixture: true"; exit 1; } ;;
             incomplete) [ "$UNREADABLE" = "true" ] || { echo "::error::expect: incomplete needs unreadable: true"; exit 1; } ;;
+            unchecked) [ "$OFFLINE" = "true" ] || { echo "::error::expect: unchecked needs offline: true"; exit 1; } ;;
             *) echo "::error::Unknown expect: $EXPECT"; exit 1 ;;
           esac
+      # The commit this workflow file is from (the merge commit on a pull request), for the scan
+      # script alone.
+      - name: Check out this workflow's own commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      # RESULTS_DIR is the one folder under $RUNNER_TEMP that a Docker container action can see,
+      # as /github/home. Set here from the shell's $RUNNER_TEMP (the `runner` context is not
+      # allowed in a job-level `env`) for the steps that follow.
+      - name: Keep the scan script and the result files outside the checkout
+        run: |
+          RESULTS_DIR="$RUNNER_TEMP/_github_home"
+          OSV_SCAN="$RUNNER_TEMP/osv-gate/osv-scan.mjs"
+          for path in "$RESULTS_DIR" "$OSV_SCAN"; do
+            case "$path" in
+              "$GITHUB_WORKSPACE"/*) echo "::error::$path is inside the checkout"; exit 1 ;;
+            esac
+          done
+          mkdir -p "$RESULTS_DIR" "$(dirname "$OSV_SCAN")"
+          rm -f "$RESULTS_DIR/old-results.json" "$RESULTS_DIR/new-results.json" "$RESULTS_DIR/results.sarif"
+          cp scripts/osv-scan.mjs "$OSV_SCAN"
+          echo "RESULTS_DIR=$RESULTS_DIR" >> "$GITHUB_ENV"
+          echo "OSV_SCAN=$OSV_SCAN" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ inputs.head_sha }}
@@ -109,30 +144,13 @@ jobs:
           base="$(git merge-base "origin/$BASE_REF" "$HEAD_SHA")"
           echo "merge base: $base"
           git checkout --detach "$base"
-      # RESULTS_DIR is the one folder under $RUNNER_TEMP that a Docker container action can see,
-      # as /github/home. Set here from the shell's $RUNNER_TEMP (the `runner` context is not
-      # allowed in a job-level `env`) for the steps that follow.
-      - name: Keep the result files outside the checkout
-        run: |
-          RESULTS_DIR="$RUNNER_TEMP/_github_home"
-          case "$RESULTS_DIR" in
-            "$GITHUB_WORKSPACE"/*) echo "::error::$RESULTS_DIR is inside the checkout"; exit 1 ;;
-          esac
-          mkdir -p "$RESULTS_DIR"
-          rm -f "$RESULTS_DIR/old-results.json" "$RESULTS_DIR/new-results.json" "$RESULTS_DIR/results.sarif"
-          echo "RESULTS_DIR=$RESULTS_DIR" >> "$GITHUB_ENV"
+      # A scan step fails when its scan does not count (see the top of the script), never for
+      # what the scan found. The outcome is judged in the last step, so that the self-test can
+      # require a refusal where the gate requires a pass.
       - name: Scan the merge base
         id: scan-old
-        uses: google/osv-scanner-action/osv-scanner-action@b063649de1d90608953d3544d68935524358a428 # v2.8.1
         continue-on-error: true
-        with:
-          scan-args: |-
-            --format=json
-            --all-packages
-            --output=/github/home/old-results.json
-            --lockfile=package-lock.json
-            --lockfile=command-center/package-lock.json
-            --lockfile=mobile/package-lock.json
+        run: node "$OSV_SCAN" scan --results "$RESULTS_DIR/old-results.json"
       - name: Check out the pull request head with a clean tree
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -165,62 +183,16 @@ jobs:
           head -c 80 mobile/package-lock.json
       - name: Scan the pull request head
         id: scan-new
-        uses: google/osv-scanner-action/osv-scanner-action@b063649de1d90608953d3544d68935524358a428 # v2.8.1
-        continue-on-error: true
-        with:
-          scan-args: |-
-            --format=json
-            --all-packages
-            --output=/github/home/new-results.json
-            --lockfile=package-lock.json
-            --lockfile=command-center/package-lock.json
-            --lockfile=mobile/package-lock.json
-      # The scanner exits non-zero when it finds something (the reporter's job to judge), when the
-      # scan breaks before it has read anything, and, since 2.8.1, when it read only some of the
-      # lockfiles: continue-on-error cannot tell these apart. A scan that broke early writes no
-      # file, and the reporter reads a missing --new file as "nothing new". So both files must
-      # exist, be regular files, and be where the step above said they would be. And each must
-      # name every lockfile as a source with packages in it (see the top of this file): one that
-      # leaves a lockfile out is a scan that did not finish. The outcome is judged in the last
-      # step, so that the self-test can require a refusal where the gate requires a pass. What
-      # was missing goes to the `missing` output as `scan:lockfile` pairs, `scan:*` for a scan
-      # that wrote no file.
-      - name: Check that both scans finished and wrote their results outside the checkout
-        id: complete
         continue-on-error: true
         env:
-          OLD_OUTCOME: ${{ steps.scan-old.outcome }}
-          NEW_OUTCOME: ${{ steps.scan-new.outcome }}
-        run: |
-          missing=""
-          for name in old new; do
-            f="$RESULTS_DIR/$name-results.json"
-            if [ -L "$f" ] || [ ! -f "$f" ] || [ ! -s "$f" ]; then
-              echo "::error::The $name scan did not write $f. Outcomes: old $OLD_OUTCOME, new $NEW_OUTCOME. See the scan steps for the cause."
-              missing="$missing $name:*"
-              continue
-            fi
-            echo "$name scan read:"
-            jq -r '.results[]? | "  \(.source.path) (\((.packages // []) | length) packages)"' "$f" || true
-            for lockfile in $LOCKFILES; do
-              # The scanner names a source by its path in the container, where the checkout is
-              # /github/workspace.
-              if ! jq -e --arg path "/github/workspace/$lockfile" \
-                   '[.results[]? | select(.source.path == $path and ((.packages // []) | length) > 0)] | length > 0' "$f" > /dev/null; then
-                echo "::error::The $name scan did not read $lockfile (outcome: old $OLD_OUTCOME, new $NEW_OUTCOME), so its results are not the whole tree. See the scan step for the cause."
-                missing="$missing $name:$lockfile"
-              fi
-            done
-          done
-          missing="${missing# }"
-          echo "missing=$missing" >> "$GITHUB_OUTPUT"
-          [ -z "$missing" ]
+          NO_NETWORK: ${{ inputs.offline && '--no-network' || '' }}
+        run: node "$OSV_SCAN" scan --results "$RESULTS_DIR/new-results.json" $NO_NETWORK
       # The reporter fails on a new advisory. Its outcome is judged in the next step, so that the
       # self-test can require a failure where the gate requires a pass. It runs only on two
-      # complete scans: a diff of anything less says nothing about the pull request.
+      # scans that count.
       - name: Report what the pull request introduces
         id: report
-        if: steps.complete.outcome == 'success'
+        if: steps.scan-old.outcome == 'success' && steps.scan-new.outcome == 'success'
         uses: google/osv-scanner-action/osv-reporter-action@b063649de1d90608953d3544d68935524358a428 # v2.8.1
         continue-on-error: true
         with:
@@ -233,43 +205,9 @@ jobs:
       - name: Judge the report
         env:
           EXPECT: ${{ inputs.expect }}
-          COMPLETE_OUTCOME: ${{ steps.complete.outcome }}
-          MISSING: ${{ steps.complete.outputs.missing }}
+          OLD_OUTCOME: ${{ steps.scan-old.outcome }}
+          NEW_OUTCOME: ${{ steps.scan-new.outcome }}
+          OLD_PROBLEMS: ${{ steps.scan-old.outputs.problems }}
+          NEW_PROBLEMS: ${{ steps.scan-new.outputs.problems }}
           REPORT_OUTCOME: ${{ steps.report.outcome }}
-        run: |
-          echo "scans complete: $COMPLETE_OUTCOME (missing: ${MISSING:-nothing}), reporter: $REPORT_OUTCOME, expected: $EXPECT"
-          if [ "$EXPECT" = "incomplete" ]; then
-            # Refused for the one reason planted, and for no other: the head scan wrote the two
-            # lockfiles it could read and not the third, and the reporter never ran. A head scan
-            # that wrote nothing at all is refused by the gate too, but does not pass here: it
-            # would not have exercised the partial report this case exists for. If a later
-            # scanner stops writing partial reports, this case fails and is to be looked at again.
-            if [ "$COMPLETE_OUTCOME:$MISSING" = "failure:new:mobile/package-lock.json" ] && [ "$REPORT_OUTCOME" = "skipped" ]; then
-              exit 0
-            fi
-            echo "::error::A head scan that read two lockfiles out of three was not refused for exactly that, or the reporter ran on it. The gate would have compared part of the tree."
-            exit 1
-          fi
-          if [ "$COMPLETE_OUTCOME" != "success" ]; then
-            echo "::error::A scan did not finish, so nothing was compared and this pull request is not cleared. See the step that checks the scans."
-            exit 1
-          fi
-          if [ "$EXPECT" = "none" ]; then
-            [ "$REPORT_OUTCOME" = "success" ] && exit 0
-            echo "::error::This pull request introduces a known vulnerability, or the reporter broke. See the step above."
-            exit 1
-          fi
-          status=0
-          if [ "$REPORT_OUTCOME" != "failure" ]; then
-            echo "::error::The reporter did not fail on the planted $FIXTURE_ADVISORY. The gate would have let it through."
-            status=1
-          fi
-          if ! jq -e --arg id "$FIXTURE_ADVISORY" '[.. | .id? // empty] | index($id)' "$RESULTS_DIR/new-results.json" > /dev/null; then
-            echo "::error::The head scan does not name $FIXTURE_ADVISORY."
-            status=1
-          fi
-          if jq -e --arg id "$FIXTURE_ADVISORY" '[.. | .id? // empty] | index($id)' "$RESULTS_DIR/old-results.json" > /dev/null; then
-            echo "::error::The base scan names $FIXTURE_ADVISORY, so the head results reached the base file."
-            status=1
-          fi
-          exit "$status"
+        run: node "$OSV_SCAN" judge
