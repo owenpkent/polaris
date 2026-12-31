@@ -19,7 +19,10 @@
 //   does not cover that case;
 // - the results, written with --all-packages so that every package of every source is listed,
 //   must name each lockfile as a source with packages in it. Since 2.8.1 a scan that cannot
-//   read one lockfile still writes the others.
+//   read one lockfile still writes the others;
+// - the image must say it is SCANNER_VERSION when asked (`--version`). Docker picks the image
+//   by its digest and ignores the tag beside it, so a digest left behind when the version was
+//   moved would run the old scanner under the new name.
 //
 // `scan` exits 0 when the scan counts, whatever it found, and 1 when it does not; what was wrong
 // goes to the step output `problems` (see PROBLEMS below). The results file is written outside
@@ -28,8 +31,8 @@
 //
 // The scanner is the image the upstream action runs, pinned by digest. Dependabot moves the
 // reporter action in the workflows but cannot move this pin: when it does, osv-scan.test.js
-// fails until SCANNER_VERSION and the digest here are moved to the same release (CONTRIBUTING.md,
-// Gates, has the command).
+// fails until SCANNER_VERSION here is moved to the same release, and every scan then fails
+// until the digest is that release's too (CONTRIBUTING.md, Gates, has the command).
 import { spawnSync } from 'node:child_process'
 import { appendFileSync, lstatSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { basename, dirname, isAbsolute, relative, resolve } from 'node:path'
@@ -49,6 +52,7 @@ export const CONTAINER_RESULTS = '/github/home'
 // What `scan` can find wrong, as written to the `problems` output (space separated, in this
 // order).
 export const PROBLEMS = {
+  version: (version) => `version:${version ?? 'none'}`, // the image is not SCANNER_VERSION
   exit: (code) => `exit:${code ?? 'none'}`, // the scanner did not exit 0 or 1
   logged: 'logged', // the scanner printed an error
   noResults: 'no-results', // no results file, an empty one, or something that is not a plain file
@@ -82,16 +86,29 @@ export function dockerArgs({ workspace, resultsDir, resultsName, noNetwork = fal
   ]
 }
 
+// Asks the image which scanner it holds. No network and no folders: it only prints.
+export function versionArgs() {
+  return ['run', '--rm', '--network=none', '--entrypoint=osv-scanner', SCANNER_IMAGE, '--version']
+}
+
+// The scanner's version as a tag (`v2.8.1`) from what `--version` prints, or null.
+export function parseVersion(text) {
+  const found = /^osv-scanner version:[ \t]*(\S+)[ \t]*$/m.exec(text ?? '')
+  return found ? `v${found[1]}` : null
+}
+
 // True when `path` is `folder` or anywhere under it.
 export function isInside(folder, path) {
   const rel = relative(resolve(folder), resolve(path))
   return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))
 }
 
-// Decides whether one scan counts. `exitCode` is the scanner's own (null if it never ran or was
-// stopped), `output` everything it printed, `resultsText` the results file's text or null.
-export function judgeScan({ exitCode, output = '', resultsText = null, lockfiles = LOCKFILES, root = CONTAINER_WORKSPACE }) {
+// Decides whether one scan counts. `scannerVersion` is what the image said it is (null if it
+// did not say), `exitCode` the scanner's own (null if it never ran or was stopped), `output`
+// everything it printed, `resultsText` the results file's text or null.
+export function judgeScan({ scannerVersion, exitCode, output = '', resultsText = null, lockfiles = LOCKFILES, root = CONTAINER_WORKSPACE }) {
   const problems = []
+  if (scannerVersion !== SCANNER_VERSION) problems.push(PROBLEMS.version(scannerVersion))
   if (exitCode !== 0 && exitCode !== 1) problems.push(PROBLEMS.exit(exitCode))
   if (output.trim() !== '') problems.push(PROBLEMS.logged)
 
@@ -123,6 +140,9 @@ export function judgeScan({ exitCode, output = '', resultsText = null, lockfiles
 }
 
 export function explain(problem) {
+  if (problem.startsWith('version:')) {
+    return `The scanner image says it is ${problem.slice(8)}, not ${SCANNER_VERSION}: the digest in scripts/osv-scan.mjs is not that release's.`
+  }
   if (problem.startsWith('exit:')) {
     return `The scanner exited with ${problem.slice(5)}. Only 0 (nothing found) and 1 (something found) are a finished scan.`
   }
@@ -166,12 +186,15 @@ function scan(argv, env) {
   rmSync(resultsPath, { force: true })
 
   // Pulled first, so that what docker prints while pulling is not taken for the scanner's output.
+  let scannerVersion = null
   let exitCode = null
   let output = ''
   const pull = spawnSync('docker', ['pull', '--quiet', SCANNER_IMAGE], { stdio: 'inherit' })
   if (pull.status !== 0) {
     output = `docker pull of ${SCANNER_IMAGE} failed${pull.error ? `: ${pull.error.message}` : ''}`
   } else {
+    const asked = spawnSync('docker', versionArgs(), { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], timeout: 60 * 1000 })
+    scannerVersion = parseVersion(asked.stdout)
     const run = spawnSync(
       'docker',
       dockerArgs({ workspace, resultsDir, resultsName: basename(resultsPath), noNetwork: argv.includes('--no-network') }),
@@ -181,9 +204,10 @@ function scan(argv, env) {
     output = `${run.stdout ?? ''}${run.stderr ?? ''}${run.error ? `\n${run.error.message}` : ''}`
   }
 
+  console.log(`scanner version: ${scannerVersion ?? 'none'} (pinned: ${SCANNER_VERSION})`)
   console.log(`scanner exit code: ${exitCode ?? 'none'}`)
   if (output.trim() !== '') console.log(`scanner output:\n${output.trim().replace(/^/gm, '  ')}`)
-  const { problems, read } = judgeScan({ exitCode, output, resultsText: readResults(resultsPath) })
+  const { problems, read } = judgeScan({ scannerVersion, exitCode, output, resultsText: readResults(resultsPath) })
   console.log(read.length ? 'the scan read:' : 'the scan read nothing')
   for (const source of read) console.log(`  ${source.path} (${source.packages} packages)`)
   for (const problem of problems) console.log(`::error::${explain(problem)}`)
