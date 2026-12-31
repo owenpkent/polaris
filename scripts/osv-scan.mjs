@@ -142,6 +142,11 @@ export function judgeScan({ scannerVersion, exitCode, output = '', resultsText =
 }
 
 export function explain(problem) {
+  // No answer is not a wrong answer: a runner that could not pull or start the image says
+  // nothing about the pin, and must not send anyone looking for a new digest.
+  if (problem === PROBLEMS.version(null)) {
+    return 'The version of the scanner image could not be read: the image could not be pulled or started, did not answer in time, or answered in a form this script does not know. Run it again first; nothing here shows the digest is wrong.'
+  }
   if (problem.startsWith('version:')) {
     return `The scanner image says it is ${problem.slice(8)}, not ${SCANNER_VERSION}: the digest in scripts/osv-scan.mjs is not that release's.`
   }

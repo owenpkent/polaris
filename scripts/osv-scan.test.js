@@ -9,6 +9,7 @@ import {
   SCANNER_IMAGE,
   SCANNER_VERSION,
   dockerArgs,
+  explain,
   isInside,
   judgeGate,
   judgeScan,
@@ -106,6 +107,25 @@ describe('a scan counts only if it read every lockfile and finished the advisory
     expect(judgeScan({ exitCode: 0, output: '', resultsText: whole }).problems).toEqual(['version:none'])
     expect(judgeScan({ scannerVersion: SCANNER_VERSION.slice(1), exitCode: 0, resultsText: whole }).problems).toEqual([`version:${SCANNER_VERSION.slice(1)}`])
     expect(judgeScan({ scannerVersion: 'v2.8.0', exitCode: 127, output: ERROR, resultsText: whole }).problems).toEqual(['version:v2.8.0', 'exit:127', 'logged'])
+  })
+
+  // Review of #271, P3: a version question that got no answer (a failed pull, a probe that
+  // timed out) was reported as an image of the wrong release, with advice to change the digest.
+  test('no answer about the version is told from a wrong one, and only a wrong one blames the digest', () => {
+    const [none] = judgeScan({ scannerVersion: null, exitCode: 0, resultsText: whole }).problems
+    const [stale] = judgeScan({ scannerVersion: 'v2.8.0', exitCode: 0, resultsText: whole }).problems
+    expect(explain(none)).not.toBe(explain(stale))
+    expect(explain(none)).toMatch(/could not be read/)
+    expect(explain(none)).toMatch(/nothing here shows the digest is wrong/)
+    expect(explain(none)).not.toMatch(/says it is/)
+    expect(explain(stale)).toMatch(/says it is v2\.8\.0, not /)
+    expect(explain(stale)).toMatch(/the digest in scripts\/osv-scan\.mjs is not that release's/)
+  })
+
+  test('every problem a scan can have is explained in words', () => {
+    const all = judgeScan({ scannerVersion: null, exitCode: 127, output: ERROR, resultsText: report(source(LOCKFILES[0])) }).problems
+    expect(all).toEqual(['version:none', 'exit:127', 'logged', 'lockfile:command-center/package-lock.json', 'lockfile:mobile/package-lock.json'])
+    for (const problem of [...all, 'no-results', 'not-json']) expect(explain(problem), problem).not.toBe(problem)
   })
 
   test('it reports what the scan read', () => {
