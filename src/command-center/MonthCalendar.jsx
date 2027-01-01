@@ -71,6 +71,8 @@ export default function MonthCalendar({ value, today, onPick, label = 'Due date'
   const turnMonth = (months) => setFocusIso(shiftMonth(focusIso, monthKey(focusIso) === month ? months : months - 1))
 
   function move(next) {
+    // A focused Sunday can be in the next month but still on the current grid.
+    if (next === focusIso) return
     moveFocusRef.current = true
     setFocusIso(next)
   }

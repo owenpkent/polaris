@@ -74,6 +74,19 @@ describe('MonthCalendar', () => {
     expect(screen.getByRole('heading', { name: 'September 2026' })).toBeTruthy()
   })
 
+  test('End keeps focus on a picked next-month Sunday until Right moves it', () => {
+    pickNovemberFirst()
+    const sunday = screen.getByRole('button', { name: 'Sunday, November 1, 2026' })
+    sunday.focus()
+    fireEvent.keyDown(sunday, { key: 'End' })
+    expect(screen.getByRole('heading', { name: 'October 2026' })).toBeTruthy()
+    expect(document.activeElement).toBe(sunday)
+
+    fireEvent.keyDown(document.activeElement, { key: 'ArrowRight' })
+    expect(screen.getByRole('heading', { name: 'November 2026' })).toBeTruthy()
+    expect(document.activeElement).toBe(dayButton('2026-11-02'))
+  })
+
   test('from a next-month day chosen there, the arrow keys go on from that day', () => {
     pickNovemberFirst()
     dayButton('2026-11-01').focus()
